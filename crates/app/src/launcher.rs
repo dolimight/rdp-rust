@@ -1,18 +1,22 @@
-//! The connection window: choose a computer, change settings, and start a session.
+//! The home screen and connection editor: browse saved computers, double-click to connect,
+//! configure settings, and manage app security & themes.
 //!
-//! Every session runs in a process of its own, so this window only writes a connection file and
+//! Every session runs in a process of its own, so this window writes a connection file and
 //! starts the program again with it.
 
 use crate::motion::Reveal as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, AssetSource, Bounds, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds,
-    WindowOptions, div, prelude::FluentBuilder as _, px, size,
+    AnyElement, App, AppContext as _, AssetSource, Bounds, Context, Entity, FocusHandle, Hsla,
+    Image, ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Subscription, Window, WindowBounds, WindowOptions, div, img,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, rgb, rgba, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -23,7 +27,8 @@ use gpui_component::select::{Select, SelectEvent, SelectState};
 use gpui_component::switch::Switch;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Root, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon as UiIcon, IndexPath, Root, Sizable as _, h_flex,
+    v_flex,
 };
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use rdp_rust_core::address::Address;
@@ -33,20 +38,42 @@ use windows::Win32::Foundation::HWND;
 
 use crate::credentials::{self, Kind, SavedLogin};
 use crate::drives::{DriveInfo, DriveSelection};
-use crate::profiles::{Profile, ProfileStore};
+use crate::profiles::{Profile, ProfileStore, format_last_used, group_counts};
 use crate::win;
 
 gpui_kit_assets::icon_assets!(
     DialogIcons,
-    [CircleX, Info, KeyRound, Shield, TriangleAlert]
+    [
+        ArrowLeft,
+        CircleX,
+        Clock,
+        Copy,
+        FolderOpen,
+        Info,
+        KeyRound,
+        LayoutGrid,
+        List,
+        Monitor,
+        Pencil,
+        Play,
+        Plus,
+        RefreshCw,
+        Search,
+        Settings,
+        Shield,
+        Trash,
+        TriangleAlert,
+        X,
+        Zap,
+    ]
 );
 
 /// The least width of a button, so that the buttons in a row are equally wide.
 pub const BUTTON_WIDTH: f32 = 108.;
-/// The height of a large input, for the button next to it. A large button is lower.
-const LARGE_INPUT: f32 = 44.;
-/// The space around the content.
-const MARGIN: f32 = 20.;
+/// Width of the persistent navigation sidebar.
+const SIDEBAR_WIDTH: f32 = 204.;
+/// Width of each computer card in the responsive wrapping grid.
+const CARD_WIDTH: f32 = 208.;
 
 /// The icons of the dialogs and of GPUI's components.
 pub struct Icons;
@@ -61,6 +88,77 @@ impl AssetSource for Icons {
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         Ok([DialogIcons.list(path)?, gpui_kit_assets::Assets.list(path)?].concat())
+    }
+}
+
+/// Layered surface tokens shared across every screen so Home, Editor, Settings, and Updates have
+/// consistent depth, contrast, and hover feedback in both dark and light modes.
+#[derive(Clone, Copy)]
+struct UiPalette {
+    canvas: Hsla,
+    sidebar: Hsla,
+    card: Hsla,
+    card_hover: Hsla,
+    inset: Hsla,
+    nav_hover: Hsla,
+    border: Hsla,
+    border_strong: Hsla,
+    fg: Hsla,
+    muted: Hsla,
+    accent: Hsla,
+    accent_soft: Hsla,
+    accent_border: Hsla,
+    on_accent: Hsla,
+    accent_u32: u32,
+    on_accent_u32: u32,
+}
+
+impl UiPalette {
+    fn current(cx: &App) -> Self {
+        let gpui_theme = cx.theme();
+        let dark = gpui_theme.mode.is_dark();
+        let theme = crate::theme::current(dark);
+        let accent: Hsla = rgb(theme.accent).into();
+        let on_accent: Hsla = rgb(theme.on_accent).into();
+        if dark {
+            Self {
+                canvas: gpui_theme.background,
+                sidebar: gpui_theme.background,
+                card: rgb(0x111112).into(),
+                card_hover: rgb(0x18181A).into(),
+                inset: gpui_theme.background,
+                nav_hover: rgba(0xFFFFFF0D).into(),
+                border: gpui_theme.border,
+                border_strong: rgba(0xFFFFFF1F).into(),
+                fg: gpui_theme.foreground,
+                muted: gpui_theme.muted_foreground,
+                accent,
+                accent_soft: accent.opacity(0.14),
+                accent_border: accent.opacity(0.45),
+                on_accent,
+                accent_u32: theme.accent,
+                on_accent_u32: theme.on_accent,
+            }
+        } else {
+            Self {
+                canvas: gpui_theme.background,
+                sidebar: gpui_theme.secondary,
+                card: gpui_theme.background,
+                card_hover: gpui_theme.secondary,
+                inset: gpui_theme.secondary,
+                nav_hover: rgba(0x0F172A0D).into(),
+                border: gpui_theme.border,
+                border_strong: gpui_theme.border,
+                fg: gpui_theme.foreground,
+                muted: gpui_theme.muted_foreground,
+                accent,
+                accent_soft: accent.opacity(0.11),
+                accent_border: accent.opacity(0.42),
+                on_accent,
+                accent_u32: theme.accent,
+                on_accent_u32: theme.on_accent,
+            }
+        }
     }
 }
 
@@ -126,7 +224,8 @@ pub mod title {
                                 .px_1p5()
                                 .rounded_sm()
                                 .bg(rgb(palette.badge_bg))
-                                .text_xs()
+                                .text_size(px(10.))
+                                .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(rgb(palette.badge_fg))
                                 .child("DEV"),
                         )
@@ -431,6 +530,27 @@ impl SearchableListItem for ThemePresetItem {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Home,
+    Editor,
+    Settings,
+    Updates,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Filter {
+    All,
+    Recent,
+    Group(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewMode {
+    Grid,
+    List,
+}
+
 /// What a control shows for a value. 4 is how mstsc writes "no gateway" into a file without one.
 fn shown(key: &str, value: i64) -> i64 {
     match (key, value) {
@@ -439,22 +559,53 @@ fn shown(key: &str, value: i64) -> i64 {
     }
 }
 
+/// Deterministic dot + subtle pure-black header gradient colors for a group name.
+fn group_colors(group: &str) -> (u32, u32, u32) {
+    const PALETTE: &[(u32, u32, u32)] = &[
+        (0x38BDF8, 0x101C26, 0x09090B), // Sky Blue
+        (0x34D399, 0x0E1F1A, 0x09090B), // Emerald
+        (0xA78BFA, 0x1A1326, 0x09090B), // Violet
+        (0xFBBF24, 0x21190E, 0x09090B), // Amber
+        (0xFB7185, 0x241118, 0x09090B), // Rose
+        (0x22D3EE, 0x0E1D22, 0x09090B), // Cyan
+    ];
+    let trimmed = group.trim();
+    if trimmed.is_empty() {
+        return (0x38BDF8, 0x141416, 0x09090B);
+    }
+    let hash = trimmed.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    });
+    PALETTE[hash % PALETTE.len()]
+}
+
 struct Launcher {
+    screen: Screen,
+    filter: Filter,
+    view_mode: ViewMode,
+    /// Incremented on screen/filter/view switches to replay subtle entrance animations.
+    nav_seq: u64,
+    home_focus: FocusHandle,
     updates: crate::updates::Updates,
     settings: Settings,
     /// The settings as they are in `file`.
     saved: Vec<u8>,
-    /// Where "Save" writes.
+    /// Where "Save" writes when editing an external `.rdp` file.
     file: Option<PathBuf>,
     recent: Vec<String>,
     profile_store: ProfileStore,
     profiles: Vec<Profile>,
-    active_profile_id: Option<String>,
+    thumbnails: HashMap<String, Arc<Image>>,
+    selected_profile_id: Option<String>,
+    editing_profile_id: Option<String>,
     profile_query: String,
     profile_search: Entity<InputState>,
-    saving_profile: bool,
     profile_name: Entity<InputState>,
     profile_group: Entity<InputState>,
+    quick_connect_open: bool,
+    quick_connect_input: Entity<InputState>,
+    notice: Option<SharedString>,
+    notice_seq: u64,
     local_drives: Vec<DriveInfo>,
     saved_logins: Vec<SavedLogin>,
     trusted_hosts: Vec<(String, String)>,
@@ -475,10 +626,10 @@ pub fn run(settings: Settings, file: Option<PathBuf>, leader: Option<std::fs::Fi
         .with_assets(Icons)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
-            let bounds = Bounds::centered(None, size(px(600.), px(600.)), cx);
+            let bounds = Bounds::centered(None, size(px(900.), px(620.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(520.), px(420.))),
+                window_min_size: Some(size(px(700.), px(480.))),
                 ..title::window_options()
             };
             let opened = cx.open_window(options, |window, cx| {
@@ -526,7 +677,7 @@ impl Launcher {
                 let mut ms = 1000;
                 loop {
                     cx.background_executor()
-                        .timer(std::time::Duration::from_millis(ms))
+                        .timer(Duration::from_millis(ms))
                         .await;
                     if launcher
                         .update(cx, |this, cx| {
@@ -543,13 +694,32 @@ impl Launcher {
             })
             .detach();
         }
+
+        let updates = crate::updates::Updates::new(leader);
+        let initial_screen = if updates.visible {
+            Screen::Updates
+        } else if file.is_some() {
+            Screen::Editor
+        } else {
+            Screen::Home
+        };
+
         let profile_store = ProfileStore::open_default();
         let profiles = profile_store.list();
+        let selected_profile_id = profiles.first().map(|p| p.id.clone());
+
         let profile_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search profiles…"));
-        let profile_name = cx.new(|cx| InputState::new(window, cx).placeholder("Profile name"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search computers, hosts, users…"));
+        let profile_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Studio Workstation"));
         let profile_group =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Group (optional)"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Work, Home Lab, Servers…"));
+        let quick_connect_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("computer:3389 or hostname")
+                .default_value(settings.text("full address").to_owned())
+        });
+
         let mut aux_subscriptions = Vec::new();
         aux_subscriptions.push(cx.subscribe_in(
             &profile_search,
@@ -557,17 +727,36 @@ impl Launcher {
             |launcher, input, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     launcher.profile_query = input.read(cx).value().to_string();
+                    launcher.ensure_selection_visible();
                     cx.notify();
+                }
+            },
+        ));
+        aux_subscriptions.push(cx.subscribe_in(
+            &quick_connect_input,
+            window,
+            |launcher, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    launcher.launch_quick_connect(window, cx);
                 }
             },
         ));
         for field in [&profile_name, &profile_group] {
             aux_subscriptions.push(cx.subscribe_in(field, window, |launcher, _, event, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
-                    launcher.commit_profile(cx);
+                    launcher.save_editor_profile(cx);
                 }
             }));
         }
+        aux_subscriptions.push(
+            cx.observe_window_activation(window, |launcher, window, cx| {
+                if window.is_window_active() && launcher.screen == Screen::Home {
+                    launcher.reload_profiles();
+                    cx.notify();
+                }
+            }),
+        );
+
         let theme_cfg = crate::theme::load_config();
         let theme_items: Vec<ThemePresetItem> = crate::theme::PRESETS
             .iter()
@@ -593,20 +782,32 @@ impl Launcher {
                 cx.notify();
             },
         ));
+
+        let home_focus = cx.focus_handle();
         let mut launcher = Self {
-            updates: crate::updates::Updates::new(leader),
+            screen: initial_screen,
+            filter: Filter::All,
+            view_mode: ViewMode::Grid,
+            nav_seq: 1,
+            home_focus,
+            updates,
             saved: settings.file.to_bytes(),
             settings,
             file,
             recent: load_recent(),
             profile_store,
             profiles,
-            active_profile_id: None,
+            thumbnails: HashMap::new(),
+            selected_profile_id,
+            editing_profile_id: None,
             profile_query: String::new(),
             profile_search,
-            saving_profile: false,
             profile_name,
             profile_group,
+            quick_connect_open: false,
+            quick_connect_input,
+            notice: None,
+            notice_seq: 0,
             local_drives: crate::drives::list_drives(),
             saved_logins: Vec::new(),
             trusted_hosts: Vec::new(),
@@ -620,12 +821,89 @@ impl Launcher {
             subscriptions: Vec::new(),
             _aux_subscriptions: aux_subscriptions,
         };
+        launcher.reload_thumbnails();
         launcher.refresh_security_data();
         launcher.fill(window, cx);
+        if launcher.screen == Screen::Editor {
+            launcher
+                .computer
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            window.focus(&launcher.home_focus, cx);
+        }
         launcher
-            .computer
-            .update(cx, |input, cx| input.focus(window, cx));
-        launcher
+    }
+
+    fn bump_nav(&mut self) {
+        self.nav_seq = self.nav_seq.wrapping_add(1);
+    }
+
+    fn reload_profiles(&mut self) {
+        self.profiles = self.profile_store.list();
+        self.reload_thumbnails();
+        if let Filter::Group(group) = &self.filter
+            && !self.profiles.iter().any(|p| p.group == *group)
+        {
+            self.filter = Filter::All;
+        }
+        self.ensure_selection_visible();
+    }
+
+    fn reload_thumbnails(&mut self) {
+        self.thumbnails.clear();
+        for profile in &self.profiles {
+            if let Some(bytes) = self.profile_store.load_thumbnail(&profile.id) {
+                self.thumbnails.insert(
+                    profile.id.clone(),
+                    Arc::new(Image::from_bytes(ImageFormat::Bmp, bytes)),
+                );
+            }
+        }
+    }
+
+    fn visible_profiles(&self) -> Vec<Profile> {
+        self.profiles
+            .iter()
+            .filter(|profile| {
+                let matches_filter = match &self.filter {
+                    Filter::All => true,
+                    Filter::Recent => profile.last_used > 0,
+                    Filter::Group(g) => profile.group.eq_ignore_ascii_case(g),
+                };
+                matches_filter && profile.matches(&self.profile_query)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn ensure_selection_visible(&mut self) {
+        let visible = self.visible_profiles();
+        let still_visible = self
+            .selected_profile_id
+            .as_deref()
+            .is_some_and(|id| visible.iter().any(|p| p.id == id));
+        if !still_visible {
+            self.selected_profile_id = visible.first().map(|p| p.id.clone());
+        }
+    }
+
+    fn show_notice(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        let seq = self.notice_seq;
+        self.notice = Some(message.into());
+        cx.notify();
+        cx.spawn(async move |launcher, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2600))
+                .await;
+            let _ = launcher.update(cx, |this, cx| {
+                if this.notice_seq == seq {
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn refresh_security_data(&mut self) {
@@ -638,65 +916,129 @@ impl Launcher {
             .unwrap_or(0);
     }
 
-    fn start_save_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = self
-            .active_profile_id
-            .as_deref()
-            .and_then(|id| self.profiles.iter().find(|p| p.id == id));
-        let default_name = existing
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| self.settings.text("full address").to_owned());
-        let default_group = existing.map(|p| p.group.clone()).unwrap_or_default();
-        self.profile_name
-            .update(cx, |input, cx| input.set_value(default_name, window, cx));
-        self.profile_group
-            .update(cx, |input, cx| input.set_value(default_group, window, cx));
-        self.saving_profile = true;
-        self.profile_name
-            .update(cx, |input, cx| input.focus(window, cx));
+    fn navigate_home(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.screen != Screen::Home || self.filter != filter;
+        self.screen = Screen::Home;
+        self.filter = filter;
+        self.problem = None;
+        self.reload_profiles();
+        if changed {
+            self.bump_nav();
+        }
+        window.focus(&self.home_focus, cx);
         cx.notify();
     }
 
-    fn commit_profile(&mut self, cx: &mut Context<Self>) {
-        let name = self.profile_name.read(cx).value().to_string();
-        let group = self.profile_group.read(cx).value().to_string();
-        match self.profile_store.save(
-            self.active_profile_id.as_deref(),
-            &name,
-            &group,
-            &self.settings,
-        ) {
-            Ok(saved) => {
-                self.active_profile_id = Some(saved.id);
-                self.profiles = self.profile_store.list();
-                self.saving_profile = false;
-                self.problem = None;
-            }
-            Err(error) => {
-                self.problem = Some(crate::dialog::explain(&error).into());
-            }
+    fn navigate_screen(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if self.screen != screen {
+            self.screen = screen;
+            self.problem = None;
+            self.bump_nav();
+        }
+        if screen == Screen::Settings {
+            self.refresh_security_data();
         }
         cx.notify();
     }
 
-    fn select_profile(
+    fn open_new_computer(
         &mut self,
-        id: &str,
-        connect_now: bool,
+        prefill_address: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut settings = Settings::default();
+        if let Some(addr) = prefill_address {
+            settings.set_text("full address", addr.trim());
+        }
+        let default_group = match &self.filter {
+            Filter::Group(g) => g.clone(),
+            _ => String::new(),
+        };
+        self.saved = settings.file.to_bytes();
+        self.settings = settings;
+        self.file = None;
+        self.editing_profile_id = None;
+        self.page = 0;
+        self.problem = None;
+        self.profile_name
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.profile_group
+            .update(cx, |input, cx| input.set_value(default_group, window, cx));
+        self.screen = Screen::Editor;
+        self.bump_nav();
+        self.fill(window, cx);
+        self.computer
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn open_edit_profile(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
         match self.profile_store.load_settings(id) {
             Ok(settings) => {
                 self.saved = settings.file.to_bytes();
                 self.settings = settings;
                 self.file = None;
-                self.active_profile_id = Some(id.to_owned());
+                self.editing_profile_id = Some(profile.id.clone());
+                self.selected_profile_id = Some(profile.id.clone());
+                self.page = 0;
                 self.problem = None;
+                self.profile_name
+                    .update(cx, |input, cx| input.set_value(profile.name, window, cx));
+                self.profile_group
+                    .update(cx, |input, cx| input.set_value(profile.group, window, cx));
+                self.screen = Screen::Editor;
+                self.bump_nav();
                 self.fill(window, cx);
-                if connect_now {
-                    self.profile_store.touch(id);
-                    self.connect(window, cx);
+                cx.notify();
+            }
+            Err(error) => {
+                self.problem = Some(crate::dialog::explain(&error).into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn save_editor_profile(&mut self, cx: &mut Context<Self>) -> Option<Profile> {
+        let name = self.profile_name.read(cx).value().to_string();
+        let group = self.profile_group.read(cx).value().to_string();
+        match self.profile_store.save(
+            self.editing_profile_id.as_deref(),
+            &name,
+            &group,
+            &self.settings,
+        ) {
+            Ok(saved) => {
+                self.editing_profile_id = Some(saved.id.clone());
+                self.selected_profile_id = Some(saved.id.clone());
+                self.saved = self.settings.file.to_bytes();
+                self.problem = None;
+                self.reload_profiles();
+                self.show_notice(format!("Saved {}", saved.name), cx);
+                Some(saved)
+            }
+            Err(error) => {
+                self.problem = Some(crate::dialog::explain(&error).into());
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    fn connect_profile(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.profile_store.load_settings(id) {
+            Ok(settings) => {
+                self.selected_profile_id = Some(id.to_owned());
+                self.problem = None;
+                match self.spawn_session(&settings, Some(id)) {
+                    Ok(()) => window.remove_window(),
+                    Err(error) => {
+                        self.problem = Some(crate::dialog::explain(&error).into());
+                        cx.notify();
+                    }
                 }
             }
             Err(error) => {
@@ -706,16 +1048,147 @@ impl Launcher {
         }
     }
 
+    fn duplicate_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        match self.profile_store.duplicate(id) {
+            Ok(copy) => {
+                self.selected_profile_id = Some(copy.id.clone());
+                self.problem = None;
+                self.reload_profiles();
+                self.show_notice(format!("Duplicated as {}", copy.name), cx);
+            }
+            Err(error) => {
+                self.problem = Some(crate::dialog::explain(&error).into());
+                cx.notify();
+            }
+        }
+    }
+
     fn delete_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        let name = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
         if let Err(error) = self.profile_store.delete(id) {
             self.problem = Some(crate::dialog::explain(&error).into());
+            cx.notify();
         } else {
-            if self.active_profile_id.as_deref() == Some(id) {
-                self.active_profile_id = None;
+            if self.editing_profile_id.as_deref() == Some(id) {
+                self.editing_profile_id = None;
+                self.screen = Screen::Home;
+                self.bump_nav();
             }
-            self.profiles = self.profile_store.list();
+            self.reload_profiles();
+            if !name.is_empty() {
+                self.show_notice(format!("Removed {name}"), cx);
+            } else {
+                cx.notify();
+            }
         }
-        cx.notify();
+    }
+
+    fn launch_quick_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.quick_connect_input.read(cx).value().trim().to_owned();
+        if address.is_empty() {
+            self.problem = Some("Enter a computer name or address.".into());
+            cx.notify();
+            return;
+        }
+        let mut settings = Settings::default();
+        settings.set_text("full address", &address);
+        match self.spawn_session(&settings, None) {
+            Ok(()) => window.remove_window(),
+            Err(error) => {
+                self.problem = Some(crate::dialog::explain(&error).into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_home_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control;
+        if ctrl && key.eq_ignore_ascii_case("n") {
+            self.open_new_computer(None, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.screen != Screen::Home {
+            if key == "escape"
+                && self.screen == Screen::Editor
+                && self.home_focus.is_focused(window)
+            {
+                let filter = self.filter.clone();
+                self.navigate_home(filter, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if ctrl && key.eq_ignore_ascii_case("f") {
+            self.profile_search
+                .update(cx, |input, cx| input.focus(window, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" {
+            if self.quick_connect_open {
+                self.quick_connect_open = false;
+                window.focus(&self.home_focus, cx);
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if !self.profile_query.is_empty() {
+                self.profile_query.clear();
+                self.profile_search
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.ensure_selection_visible();
+                window.focus(&self.home_focus, cx);
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if !self.home_focus.is_focused(window) {
+            return;
+        }
+        let visible = self.visible_profiles();
+        if visible.is_empty() {
+            return;
+        }
+        let current = self
+            .selected_profile_id
+            .as_deref()
+            .and_then(|id| visible.iter().position(|p| p.id == id))
+            .unwrap_or(0);
+        let step = match self.view_mode {
+            ViewMode::Grid => 3isize,
+            ViewMode::List => 1isize,
+        };
+        let next = match key {
+            "right" => Some((current + 1).min(visible.len() - 1)),
+            "left" => Some(current.saturating_sub(1)),
+            "down" => Some(((current as isize) + step).min((visible.len() - 1) as isize) as usize),
+            "up" => Some(((current as isize) - step).max(0) as usize),
+            "enter" => {
+                let id = visible[current].id.clone();
+                self.connect_profile(&id, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => None,
+        };
+        if let Some(index) = next {
+            self.selected_profile_id = Some(visible[index].id.clone());
+            cx.notify();
+            cx.stop_propagation();
+        }
     }
 
     /// Makes the controls show the current settings.
@@ -725,7 +1198,7 @@ impl Launcher {
         self.computer = self.text_input(
             "full address",
             address,
-            "Computer name or address",
+            "host.example.com or 192.168.1.10:3389",
             false,
             window,
             cx,
@@ -806,135 +1279,24 @@ impl Launcher {
                     launcher.problem = None;
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => launcher.connect(window, cx),
+                InputEvent::PressEnter { .. } => launcher.connect_from_editor(window, cx),
                 _ => {}
             },
         ));
         input
     }
 
-    fn updates_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let u = &self.updates;
-        let disabled = u.busy() || u.ready || u.leader.is_none();
-        let back = Button::new("update-back")
-            .label(if u.ready { "Later" } else { "Back" })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.updates.visible = false;
-                cx.notify();
-            }));
-        let action = if u.ready {
-            Button::new("install-update")
-                .primary()
-                .label("Restart and update")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this
-                        .updates
-                        .restart(this.settings.file.to_bytes() != this.saved)
-                    {
-                        window.remove_window()
-                    } else {
-                        cx.notify()
-                    }
-                }))
-        } else if u.available.is_some() {
-            Button::new("download-update")
-                .primary()
-                .label("Download")
-                .disabled(disabled)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.updates.download();
-                    cx.notify();
-                }))
+    fn connect_from_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile_id = if self.file.is_none() {
+            let Some(saved) = self.save_editor_profile(cx) else {
+                return;
+            };
+            Some(saved.id)
         } else {
-            Button::new("check-updates")
-                .primary()
-                .label("Check now")
-                .disabled(disabled)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.updates.check();
-                    cx.notify();
-                }))
+            None
         };
-        let mut panel = v_flex()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground);
-        let options = v_flex()
-            .gap_3()
-            .child(
-                Switch::new("nightly")
-                    .label("Use Nightly preview releases")
-                    .checked(u.prefs.nightly)
-                    .disabled(disabled)
-                    .on_change(cx.listener(|this, value: &bool, _, cx| {
-                        let mut p = this.updates.prefs;
-                        p.nightly = *value;
-                        this.updates.configure(p);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Switch::new("auto-download")
-                    .label("Download updates automatically")
-                    .checked(u.prefs.automatic)
-                    .disabled(disabled)
-                    .on_change(cx.listener(|this, value: &bool, _, cx| {
-                        let mut p = this.updates.prefs;
-                        p.automatic = *value;
-                        this.updates.configure(p);
-                        cx.notify();
-                    })),
-            );
-        let mut body = v_flex()
-            .id("update-scroll")
-            .flex_1()
-            .min_h_0()
-            .gap_4()
-            .child(div().text_xl().child("Updates"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "RDP Rust {}   ·   {}",
-                        crate::updates::VERSION,
-                        if u.prefs.nightly { "Nightly" } else { "Stable" }
-                    )),
-            )
-            .child(options)
-            .child(div().text_sm().child(u.status.clone()))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                .child("Independent software, unaffiliated with Microsoft, the Rust Foundation or the Rust Project"))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Apache 2.0 · Third-party notices are in the installation folder"));
-        if let Some(p) = u.progress {
-            body = body.child(div().text_sm().child(format!("{p}%"))).child(
-                div().h_1().w_full().bg(cx.theme().border).child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(p as f32 / 100.))
-                        .bg(cx.theme().primary),
-                ),
-            );
-        }
-        if !u.notes.is_empty() {
-            body = body
-                .child(heading("Release notes", cx))
-                .child(div().text_sm().child(u.notes.clone()));
-        }
-        panel = panel.child(
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .p(px(MARGIN))
-                .gap_4()
-                .child(body.overflow_y_scrollbar())
-                .child(h_flex().gap_2().justify_end().child(back).child(action)),
-        );
-        panel.reveal("updates-in", 5., 170)
-    }
-
-    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.start_session() {
+        let settings = self.settings.clone();
+        match self.spawn_session(&settings, profile_id.as_deref()) {
             Ok(()) => window.remove_window(),
             Err(error) => {
                 self.problem = Some(crate::dialog::explain(&error).into());
@@ -943,20 +1305,24 @@ impl Launcher {
         }
     }
 
-    fn start_session(&mut self) -> anyhow::Result<()> {
+    fn spawn_session(
+        &mut self,
+        settings: &Settings,
+        profile_id: Option<&str>,
+    ) -> anyhow::Result<()> {
         use anyhow::Context as _;
 
-        let address = self.settings.text("full address").to_owned();
+        let address = settings.text("full address").to_owned();
         anyhow::ensure!(
             !address.is_empty(),
             "Enter the name or address of a computer."
         );
         anyhow::ensure!(
-            self.settings.target().is_some(),
+            settings.target().is_some(),
             "\"{address}\" is not a computer name or address."
         );
         for (key, name) in [("desktopwidth", "width"), ("desktopheight", "height")] {
-            let value = self.settings.int(key);
+            let value = settings.int(key);
             if value != 0 && !(200..=8192).contains(&value) {
                 self.show_page_of(key);
             }
@@ -965,20 +1331,25 @@ impl Launcher {
                 "The {name} must be from 200 to 8192."
             );
         }
-        let gateway = self.settings.text("gatewayhostname").to_owned();
-        if self.uses_gateway() && Address::parse(&gateway).is_none() {
+        let gateway = settings.text("gatewayhostname").to_owned();
+        let uses_gateway = matches!(settings.int("gatewayusagemethod"), 1 | 2);
+        if uses_gateway && Address::parse(&gateway).is_none() {
             self.show_page_of("gatewayhostname");
             anyhow::ensure!(!gateway.is_empty(), "Enter the name of the gateway.");
             anyhow::bail!("\"{gateway}\" is not a gateway name.");
         }
         let path = default_file();
-        std::fs::write(&path, self.settings.file.to_bytes())
+        std::fs::write(&path, settings.file.to_bytes())
             .with_context(|| format!("{} cannot be written", path.display()))?;
-        std::process::Command::new(std::env::current_exe()?)
-            .arg(&path)
-            .spawn()
-            .context("The session did not start")?;
-        if let Some(id) = self.active_profile_id.as_deref() {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command.arg(&path);
+        if let Some(id) = profile_id {
+            command.env(crate::session::PROFILE_ID_ENV, id);
+        } else {
+            command.env_remove(crate::session::PROFILE_ID_ENV);
+        }
+        command.spawn().context("The session did not start")?;
+        if let Some(id) = profile_id {
             self.profile_store.touch(id);
         }
 
@@ -1014,7 +1385,7 @@ impl Launcher {
         }
     }
 
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_rdp_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1031,10 +1402,24 @@ impl Launcher {
             let _ = launcher.update_in(cx, |launcher, window, cx| {
                 match crate::open(&path) {
                     Ok(settings) => {
+                        let stem = path
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
                         launcher.saved = settings.file.to_bytes();
                         launcher.settings = settings;
                         launcher.file = Some(path);
+                        launcher.editing_profile_id = None;
+                        launcher.page = 0;
                         launcher.problem = None;
+                        launcher.profile_name.update(cx, |input, cx| {
+                            input.set_value(stem, window, cx);
+                        });
+                        launcher
+                            .profile_group
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        launcher.screen = Screen::Editor;
+                        launcher.bump_nav();
                         launcher.fill(window, cx);
                     }
                     Err(error) => launcher.problem = Some(crate::dialog::explain(&error).into()),
@@ -1045,9 +1430,9 @@ impl Launcher {
         .detach();
     }
 
-    fn save(&mut self, ask: bool, cx: &mut Context<Self>) {
+    fn save_rdp_file(&mut self, ask: bool, cx: &mut Context<Self>) {
         if let Some(path) = self.file.clone().filter(|_| !ask) {
-            return self.write(path, cx);
+            return self.write_rdp_file(path, cx);
         }
         let folder = self
             .file
@@ -1066,18 +1451,22 @@ impl Launcher {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
             };
-            let _ = launcher.update(cx, |launcher, cx| launcher.write(path, cx));
+            let _ = launcher.update(cx, |launcher, cx| launcher.write_rdp_file(path, cx));
         })
         .detach();
     }
 
-    fn write(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn write_rdp_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let bytes = self.settings.file.to_bytes();
         match std::fs::write(&path, &bytes) {
             Ok(()) => {
-                self.file = Some(path);
+                self.file = Some(path.clone());
                 self.saved = bytes;
                 self.problem = None;
+                if let Some(name) = path.file_name() {
+                    self.show_notice(format!("Exported {}", name.to_string_lossy()), cx);
+                    return;
+                }
             }
             Err(error) => {
                 self.problem = Some({
@@ -1090,15 +1479,1737 @@ impl Launcher {
         cx.notify();
     }
 
+    // ---- Persistent Left Sidebar (Shared across ALL screens) ----
+
+    fn render_sidebar(&self, ui: UiPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let all_count = self.profiles.len();
+        let recent_count = self.profiles.iter().filter(|p| p.last_used > 0).count();
+        let groups = group_counts(&self.profiles);
+
+        let nav_row = |id: SharedString,
+                       icon: Option<&'static str>,
+                       dot: Option<u32>,
+                       label: String,
+                       count: Option<usize>,
+                       active: bool,
+                       on_click: Box<
+            dyn Fn(&mut Launcher, &mut Window, &mut Context<Launcher>),
+        >| {
+            h_flex()
+                .id(id)
+                .w_full()
+                .h(px(32.))
+                .px_2p5()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .rounded_md()
+                .border_1()
+                .border_color(if active {
+                    ui.accent_border
+                } else {
+                    gpui::transparent_black()
+                })
+                .when(active, |row| row.bg(ui.accent_soft))
+                .cursor_pointer()
+                .text_sm()
+                .when(active, |row| row.font_weight(gpui::FontWeight::MEDIUM))
+                .text_color(if active { ui.fg } else { ui.muted })
+                .hover(move |style| {
+                    if active {
+                        style.bg(ui.accent_soft).text_color(ui.fg)
+                    } else {
+                        style.bg(ui.nav_hover).text_color(ui.fg)
+                    }
+                })
+                .on_click(cx.listener(move |launcher, _, window, cx| {
+                    on_click(launcher, window, cx);
+                }))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .when_some(icon, |row, path| {
+                            row.child(
+                                UiIcon::default()
+                                    .path(path)
+                                    .size(px(14.))
+                                    .flex_none()
+                                    .text_color(if active { ui.accent } else { ui.muted }),
+                            )
+                        })
+                        .when_some(dot, |row, color| {
+                            row.child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(color)))
+                        })
+                        .child(div().flex_1().min_w_0().truncate().child(label)),
+                )
+                .when_some(count, |row, count| {
+                    row.child(
+                        div()
+                            .px_1p5()
+                            .py(px(1.))
+                            .rounded_full()
+                            .text_size(px(10.5))
+                            .font_weight(if active {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::MEDIUM
+                            })
+                            .bg(if active { ui.accent } else { ui.inset })
+                            .text_color(if active { ui.on_accent } else { ui.muted })
+                            .child(count.to_string()),
+                    )
+                })
+        };
+
+        let on_home = self.screen == Screen::Home;
+        let mut library = v_flex()
+            .gap(px(3.))
+            .child(sidebar_label("LIBRARY", ui))
+            .child(nav_row(
+                "nav-all".into(),
+                Some("icons/monitor.svg"),
+                None,
+                "All Computers".into(),
+                Some(all_count),
+                on_home && self.filter == Filter::All,
+                Box::new(|launcher, window, cx| {
+                    launcher.navigate_home(Filter::All, window, cx);
+                }),
+            ))
+            .child(nav_row(
+                "nav-recent".into(),
+                Some("icons/clock.svg"),
+                None,
+                "Recent".into(),
+                Some(recent_count),
+                on_home && self.filter == Filter::Recent,
+                Box::new(|launcher, window, cx| {
+                    launcher.navigate_home(Filter::Recent, window, cx);
+                }),
+            ));
+
+        if !groups.is_empty() {
+            library = library.child(div().pt_3().child(sidebar_label("GROUPS", ui)));
+            for (index, (group, count)) in groups.into_iter().enumerate() {
+                let (dot, _, _) = group_colors(&group);
+                let active = on_home && matches!(&self.filter, Filter::Group(g) if g == &group);
+                let group_click = group.clone();
+                library = library.child(nav_row(
+                    format!("nav-group-{index}").into(),
+                    None,
+                    Some(dot),
+                    group,
+                    Some(count),
+                    active,
+                    Box::new(move |launcher, window, cx| {
+                        launcher.navigate_home(Filter::Group(group_click.clone()), window, cx);
+                    }),
+                ));
+            }
+        }
+
+        let updates_label = if self.updates.ready {
+            "Update ready"
+        } else if self.updates.available.is_some() {
+            "Update available"
+        } else {
+            "Updates"
+        };
+
+        let footer = v_flex()
+            .pt_2p5()
+            .gap(px(3.))
+            .border_t_1()
+            .border_color(ui.border)
+            .child(nav_row(
+                "nav-open-rdp".into(),
+                Some("icons/folder-open.svg"),
+                None,
+                "Open .rdp…".into(),
+                None,
+                false,
+                Box::new(|launcher, window, cx| launcher.open_rdp_file(window, cx)),
+            ))
+            .child(nav_row(
+                "nav-settings".into(),
+                Some("icons/settings.svg"),
+                None,
+                "Settings & Theme".into(),
+                None,
+                self.screen == Screen::Settings,
+                Box::new(|launcher, _, cx| {
+                    launcher.navigate_screen(Screen::Settings, cx);
+                }),
+            ))
+            .child(nav_row(
+                "nav-updates".into(),
+                Some("icons/refresh-cw.svg"),
+                (self.updates.ready || self.updates.available.is_some()).then_some(ui.accent_u32),
+                updates_label.into(),
+                None,
+                self.screen == Screen::Updates,
+                Box::new(|launcher, _, cx| {
+                    launcher.navigate_screen(Screen::Updates, cx);
+                }),
+            ));
+
+        v_flex()
+            .w(px(SIDEBAR_WIDTH))
+            .flex_none()
+            .h_full()
+            .p_3()
+            .bg(ui.sidebar)
+            .border_r_1()
+            .border_color(ui.border)
+            .justify_between()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(library.overflow_y_scrollbar()),
+            )
+            .child(footer)
+    }
+
+    // ---- Home Screen ----
+
+    fn render_home_pane(&self, ui: UiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let visible = self.visible_profiles();
+        let (title_text, subtitle_text) = match &self.filter {
+            Filter::All => (
+                "Saved Computers".to_owned(),
+                "Double-click any computer to start a remote session".to_owned(),
+            ),
+            Filter::Recent => (
+                "Recent Computers".to_owned(),
+                "Your most recently connected saved computers".to_owned(),
+            ),
+            Filter::Group(g) => (
+                g.clone(),
+                format!(
+                    "{} saved {} in this group",
+                    visible.len(),
+                    if visible.len() == 1 {
+                        "computer"
+                    } else {
+                        "computers"
+                    }
+                ),
+            ),
+        };
+
+        let header = workspace_header(
+            None,
+            title_text,
+            subtitle_text,
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    Button::new("quick-connect-toggle")
+                        .icon(UiIcon::default().path("icons/zap.svg"))
+                        .label("Quick")
+                        .on_click(cx.listener(|launcher, _, window, cx| {
+                            launcher.quick_connect_open = !launcher.quick_connect_open;
+                            if launcher.quick_connect_open {
+                                launcher
+                                    .quick_connect_input
+                                    .update(cx, |input, cx| input.focus(window, cx));
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("add-pc")
+                        .primary()
+                        .icon(UiIcon::default().path("icons/plus.svg"))
+                        .label("Add PC")
+                        .on_click(cx.listener(|launcher, _, window, cx| {
+                            launcher.open_new_computer(None, window, cx);
+                        })),
+                )
+                .into_any_element(),
+            ui,
+        );
+
+        let search_row = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.profile_search)
+                        .prefix(
+                            UiIcon::default()
+                                .path("icons/search.svg")
+                                .size(px(14.))
+                                .text_color(ui.muted),
+                        )
+                        .cleanable(true),
+                ),
+            )
+            .child(self.render_view_toggle(ui, cx));
+
+        let quick_bar =
+            self.quick_connect_open.then(|| {
+                h_flex()
+                    .p_3()
+                    .gap_2p5()
+                    .items_center()
+                    .rounded_lg()
+                    .bg(ui.card)
+                    .border_1()
+                    .border_color(ui.accent_border)
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(ui.accent)
+                            .child(UiIcon::default().path("icons/zap.svg").size(px(13.)))
+                            .child("Quick Connect"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.quick_connect_input).small()),
+                    )
+                    .child(
+                        Button::new("qc-connect")
+                            .small()
+                            .primary()
+                            .label("Connect")
+                            .on_click(cx.listener(|launcher, _, window, cx| {
+                                launcher.launch_quick_connect(window, cx);
+                            })),
+                    )
+                    .child(Button::new("qc-save").small().label("Save as PC").on_click(
+                        cx.listener(|launcher, _, window, cx| {
+                            let addr = launcher.quick_connect_input.read(cx).value().to_string();
+                            launcher.quick_connect_open = false;
+                            launcher.open_new_computer(Some(addr), window, cx);
+                        }),
+                    ))
+                    .child(
+                        Button::new("qc-close")
+                            .xsmall()
+                            .ghost()
+                            .icon(UiIcon::default().path("icons/x.svg"))
+                            .on_click(cx.listener(|launcher, _, _, cx| {
+                                launcher.quick_connect_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .reveal(("quick-bar", self.nav_seq), 6., 150)
+            });
+
+        let problem = self.problem.clone().map(|problem| {
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(cx.theme().danger.opacity(0.12))
+                .border_1()
+                .border_color(cx.theme().danger.opacity(0.35))
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(problem)
+                .reveal("problem-in", 4., 130)
+        });
+
+        let body: AnyElement = if self.profiles.is_empty() {
+            self.render_empty_state(ui, cx).into_any_element()
+        } else if visible.is_empty() {
+            v_flex()
+                .w_full()
+                .mt_4()
+                .py_12()
+                .px_6()
+                .items_center()
+                .gap_3()
+                .rounded_lg()
+                .bg(ui.card)
+                .border_1()
+                .border_color(ui.border)
+                .child(
+                    UiIcon::default()
+                        .path("icons/search.svg")
+                        .size(px(24.))
+                        .text_color(ui.muted),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(ui.muted)
+                        .child("No saved computers match this filter."),
+                )
+                .when(!self.profile_query.is_empty(), |col| {
+                    col.child(
+                        Button::new("clear-search")
+                            .small()
+                            .label("Clear search")
+                            .on_click(cx.listener(|launcher, _, window, cx| {
+                                launcher.profile_query.clear();
+                                launcher
+                                    .profile_search
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                launcher.ensure_selection_visible();
+                                cx.notify();
+                            })),
+                    )
+                })
+                .reveal(("empty-filter", self.nav_seq), 6., 160)
+        } else {
+            match self.view_mode {
+                ViewMode::Grid => h_flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_3()
+                    .children(visible.iter().enumerate().map(|(index, profile)| {
+                        self.render_pc_card(index, profile, ui, cx)
+                            .reveal_staggered(
+                                ("pc-card-anim", (self.nav_seq << 16) | index as u64),
+                                index,
+                                8.,
+                                150,
+                                24,
+                            )
+                    }))
+                    .into_any_element(),
+                ViewMode::List => v_flex()
+                    .gap_2()
+                    .children(visible.iter().enumerate().map(|(index, profile)| {
+                        self.render_pc_row(index, profile, ui, cx).reveal_staggered(
+                            ("pc-row-anim", (self.nav_seq << 16) | index as u64),
+                            index,
+                            6.,
+                            140,
+                            18,
+                        )
+                    }))
+                    .into_any_element(),
+            }
+        };
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_5()
+            .gap_3p5()
+            .child(header)
+            .child(search_row)
+            .children(quick_bar)
+            .children(problem)
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_flex()
+                        .id("home-scroll")
+                        .size_full()
+                        .pb_4()
+                        .child(body)
+                        .overflow_y_scrollbar(),
+                ),
+            )
+            .reveal(("home-pane", self.nav_seq), 5., 150)
+    }
+
+    fn render_view_toggle(
+        &self,
+        ui: UiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let seg = |id: &'static str, icon: &'static str, active: bool, mode: ViewMode| {
+            div()
+                .id(id)
+                .w(px(28.))
+                .h(px(26.))
+                .rounded_sm()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(active, |el| el.bg(ui.card).text_color(ui.accent))
+                .when(!active, |el| el.text_color(ui.muted))
+                .hover(move |s| {
+                    if active {
+                        s.bg(ui.card).text_color(ui.accent)
+                    } else {
+                        s.bg(ui.nav_hover).text_color(ui.fg)
+                    }
+                })
+                .on_click(cx.listener(move |launcher, _, _, cx| {
+                    if launcher.view_mode != mode {
+                        launcher.view_mode = mode;
+                        launcher.bump_nav();
+                        cx.notify();
+                    }
+                }))
+                .child(UiIcon::default().path(icon).size(px(14.)))
+        };
+
+        h_flex()
+            .h(px(32.))
+            .p(px(2.))
+            .gap(px(2.))
+            .items_center()
+            .rounded_md()
+            .bg(ui.inset)
+            .border_1()
+            .border_color(ui.border_strong)
+            .child(seg(
+                "view-grid",
+                "icons/layout-grid.svg",
+                self.view_mode == ViewMode::Grid,
+                ViewMode::Grid,
+            ))
+            .child(seg(
+                "view-list",
+                "icons/list.svg",
+                self.view_mode == ViewMode::List,
+                ViewMode::List,
+            ))
+    }
+
+    fn render_empty_state(
+        &self,
+        ui: UiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let recent = self.recent.clone();
+
+        v_flex()
+            .w_full()
+            .mt_2()
+            .p_8()
+            .gap_4()
+            .items_center()
+            .rounded_xl()
+            .bg(ui.card)
+            .border_1()
+            .border_color(ui.border_strong)
+            .child(
+                div()
+                    .size(px(56.))
+                    .rounded_xl()
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(rgb(0x161618), 0.0),
+                        linear_color_stop(rgb(0x09090B), 1.0),
+                    ))
+                    .border_1()
+                    .border_color(ui.accent_border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        UiIcon::default()
+                            .path("icons/monitor.svg")
+                            .size(px(26.))
+                            .text_color(ui.accent),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("No saved computers yet"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(ui.muted)
+                            .child("Save your work PCs, home lab, or servers here — then double-click any card to connect."),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("empty-add")
+                            .primary()
+                            .icon(UiIcon::default().path("icons/plus.svg"))
+                            .label("Add your first PC")
+                            .on_click(cx.listener(|launcher, _, window, cx| {
+                                launcher.open_new_computer(None, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("empty-quick")
+                            .icon(UiIcon::default().path("icons/zap.svg"))
+                            .label("Quick Connect")
+                            .on_click(cx.listener(|launcher, _, window, cx| {
+                                launcher.quick_connect_open = true;
+                                launcher
+                                    .quick_connect_input
+                                    .update(cx, |input, cx| input.focus(window, cx));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("empty-open")
+                            .icon(UiIcon::default().path("icons/folder-open.svg"))
+                            .label("Open .rdp…")
+                            .on_click(cx.listener(|launcher, _, window, cx| {
+                                launcher.open_rdp_file(window, cx);
+                            })),
+                    ),
+            )
+            .when(!recent.is_empty(), |col| {
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .pt_4()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(ui.border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(ui.muted)
+                                .child("Quickly save a recent computer:"),
+                        )
+                        .child(h_flex().flex_wrap().gap_1p5().children(
+                            recent.into_iter().take(5).enumerate().map(|(i, host)| {
+                                let addr = host.clone();
+                                Button::new(("recent-import", i))
+                                    .xsmall()
+                                    .icon(UiIcon::default().path("icons/plus.svg"))
+                                    .label(host)
+                                    .on_click(cx.listener(move |launcher, _, window, cx| {
+                                        launcher.open_new_computer(Some(addr.clone()), window, cx);
+                                    }))
+                            }),
+                        )),
+                )
+            })
+    }
+
+    fn render_pc_card(
+        &self,
+        index: usize,
+        profile: &Profile,
+        ui: UiPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mono = cx.theme().mono_font_family.clone();
+        let selected = self.selected_profile_id.as_deref() == Some(profile.id.as_str());
+        let (dot_color, grad_a, grad_b) = group_colors(&profile.group);
+        let thumb = self.thumbnails.get(&profile.id).cloned();
+        let card_group: SharedString = format!("pc-card-{index}").into();
+
+        let id_click = profile.id.clone();
+        let id_play = profile.id.clone();
+        let id_edit = profile.id.clone();
+        let id_dup = profile.id.clone();
+        let id_del = profile.id.clone();
+
+        let badges: Vec<String> = profile.badges.iter().take(2).cloned().collect();
+        let user_text = if profile.username.is_empty() {
+            if profile.group.is_empty() {
+                "Default login".to_owned()
+            } else {
+                profile.group.clone()
+            }
+        } else {
+            profile.username.clone()
+        };
+        let last_used = format_last_used(profile.last_used);
+
+        let fallback_monitor = v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .pb_2p5()
+            .child(
+                v_flex()
+                    .w(px(58.))
+                    .h(px(36.))
+                    .rounded(px(5.))
+                    .bg(rgba(0x09090BAA))
+                    .border_1()
+                    .border_color(rgba(0xFFFFFF33))
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .h(px(8.))
+                            .px_1()
+                            .gap(px(2.5))
+                            .items_center()
+                            .bg(rgba(0xFFFFFF1C))
+                            .border_b_1()
+                            .border_color(rgba(0xFFFFFF18))
+                            .child(div().size(px(3.)).rounded_full().bg(rgb(dot_color)))
+                            .child(div().size(px(3.)).rounded_full().bg(rgba(0xFFFFFF55)))
+                            .child(div().size(px(3.)).rounded_full().bg(rgba(0xFFFFFF55))),
+                    )
+                    .child(
+                        v_flex()
+                            .p_1p5()
+                            .gap(px(3.5))
+                            .child(
+                                div()
+                                    .h(px(3.))
+                                    .w(px(34.))
+                                    .rounded_full()
+                                    .bg(rgba(0xFFFFFF38)),
+                            )
+                            .child(
+                                div()
+                                    .h(px(3.))
+                                    .w(px(22.))
+                                    .rounded_full()
+                                    .bg(rgba(0xFFFFFF22)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(3.))
+                    .w(px(20.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgba(0xFFFFFF44)),
+            );
+
+        let action_bar = h_flex()
+            .absolute()
+            .top(px(6.))
+            .right(px(6.))
+            .gap(px(3.))
+            .when(!selected, |bar| {
+                bar.opacity(0.0)
+                    .group_hover(card_group.clone(), |style| style.opacity(1.0))
+            })
+            .child(card_icon_btn(
+                ("card-play", index),
+                "icons/play.svg",
+                ui.accent_u32,
+                ui.on_accent_u32,
+                cx.listener(move |launcher, _, window, cx| {
+                    cx.stop_propagation();
+                    launcher.connect_profile(&id_play, window, cx);
+                }),
+            ))
+            .child(card_icon_btn(
+                ("card-edit", index),
+                "icons/pencil.svg",
+                ui.accent_u32,
+                ui.on_accent_u32,
+                cx.listener(move |launcher, _, window, cx| {
+                    cx.stop_propagation();
+                    launcher.open_edit_profile(&id_edit, window, cx);
+                }),
+            ))
+            .child(card_icon_btn(
+                ("card-dup", index),
+                "icons/copy.svg",
+                ui.accent_u32,
+                ui.on_accent_u32,
+                cx.listener(move |launcher, _, _, cx| {
+                    cx.stop_propagation();
+                    launcher.duplicate_profile(&id_dup, cx);
+                }),
+            ))
+            .child(card_icon_btn(
+                ("card-del", index),
+                "icons/trash.svg",
+                0xEF4444,
+                0xFFFFFF,
+                cx.listener(move |launcher, _, _, cx| {
+                    cx.stop_propagation();
+                    launcher.delete_profile(&id_del, cx);
+                }),
+            ));
+
+        let preview = div()
+            .relative()
+            .w_full()
+            .h(px(94.))
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(rgb(grad_a), 0.0),
+                linear_color_stop(rgb(grad_b), 1.0),
+            ))
+            .border_b_1()
+            .border_color(ui.border)
+            .overflow_hidden()
+            .when_some(thumb, |box_el, image| {
+                box_el
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .child(div().absolute().inset_0().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(0x0B0F1900), 0.45),
+                        linear_color_stop(rgba(0x0B0F19B8), 1.0),
+                    )))
+            })
+            .when(!self.thumbnails.contains_key(&profile.id), |box_el| {
+                box_el.child(fallback_monitor)
+            })
+            .child(action_bar)
+            .when(!badges.is_empty(), |box_el| {
+                box_el.child(
+                    h_flex()
+                        .absolute()
+                        .bottom(px(6.))
+                        .left(px(6.))
+                        .gap_1()
+                        .children(badges.into_iter().map(|badge| {
+                            div()
+                                .px_1p5()
+                                .py(px(1.5))
+                                .rounded(px(4.))
+                                .bg(rgba(0x09090BD6))
+                                .border_1()
+                                .border_color(rgba(0xFFFFFF24))
+                                .text_size(px(10.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xE2E8F0))
+                                .child(badge)
+                        })),
+                )
+            });
+
+        v_flex()
+            .id(("pc-card", index))
+            .group(card_group)
+            .w(px(CARD_WIDTH))
+            .flex_none()
+            .rounded_lg()
+            .overflow_hidden()
+            .bg(ui.card)
+            .border_1()
+            .border_color(if selected {
+                ui.accent
+            } else {
+                ui.border_strong
+            })
+            .cursor_pointer()
+            .hover(move |style| style.bg(ui.card_hover).border_color(ui.accent_border))
+            .on_click(
+                cx.listener(move |launcher, event: &gpui::ClickEvent, window, cx| {
+                    launcher.selected_profile_id = Some(id_click.clone());
+                    window.focus(&launcher.home_focus, cx);
+                    if event.click_count() == 2 {
+                        launcher.connect_profile(&id_click, window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(preview)
+            .child(
+                v_flex()
+                    .px_3()
+                    .py_2p5()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(profile.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(mono)
+                            .text_color(ui.muted)
+                            .truncate()
+                            .child(profile.address.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .pt_1p5()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_size(px(11.))
+                            .text_color(ui.muted)
+                            .child(div().flex_1().min_w_0().truncate().child(user_text))
+                            .child(div().flex_none().child(last_used)),
+                    ),
+            )
+    }
+
+    fn render_pc_row(
+        &self,
+        index: usize,
+        profile: &Profile,
+        ui: UiPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let mono = cx.theme().mono_font_family.clone();
+        let selected = self.selected_profile_id.as_deref() == Some(profile.id.as_str());
+        let (dot_color, grad_a, grad_b) = group_colors(&profile.group);
+        let thumb = self.thumbnails.get(&profile.id).cloned();
+
+        let id_click = profile.id.clone();
+        let id_play = profile.id.clone();
+        let id_edit = profile.id.clone();
+        let id_del = profile.id.clone();
+
+        h_flex()
+            .id(("pc-row", index))
+            .w_full()
+            .px_3()
+            .py_2p5()
+            .gap_3()
+            .items_center()
+            .rounded_lg()
+            .bg(if selected { ui.card_hover } else { ui.card })
+            .border_1()
+            .border_color(if selected {
+                ui.accent
+            } else {
+                ui.border_strong
+            })
+            .cursor_pointer()
+            .hover(move |style| style.bg(ui.card_hover).border_color(ui.accent_border))
+            .on_click(
+                cx.listener(move |launcher, event: &gpui::ClickEvent, window, cx| {
+                    launcher.selected_profile_id = Some(id_click.clone());
+                    window.focus(&launcher.home_focus, cx);
+                    if event.click_count() == 2 {
+                        launcher.connect_profile(&id_click, window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .w(px(40.))
+                    .h(px(28.))
+                    .flex_none()
+                    .rounded(px(5.))
+                    .overflow_hidden()
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(rgb(grad_a), 0.0),
+                        linear_color_stop(rgb(grad_b), 1.0),
+                    ))
+                    .border_1()
+                    .border_color(ui.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when_some(thumb, |el, image| {
+                        el.child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    })
+                    .when(!self.thumbnails.contains_key(&profile.id), |el| {
+                        el.child(
+                            UiIcon::default()
+                                .path("icons/monitor.svg")
+                                .size(px(14.))
+                                .text_color(rgb(dot_color)),
+                        )
+                    }),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(profile.name.clone()),
+                            )
+                            .when(!profile.group.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded_sm()
+                                        .bg(ui.inset)
+                                        .border_1()
+                                        .border_color(ui.border)
+                                        .text_size(px(10.))
+                                        .text_color(ui.muted)
+                                        .child(profile.group.clone()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(mono)
+                            .text_color(ui.muted)
+                            .truncate()
+                            .child(profile.address.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(110.))
+                    .flex_none()
+                    .text_xs()
+                    .text_color(ui.muted)
+                    .truncate()
+                    .child(profile.username.clone()),
+            )
+            .child(
+                div()
+                    .w(px(62.))
+                    .flex_none()
+                    .text_xs()
+                    .text_color(ui.muted)
+                    .child(format_last_used(profile.last_used)),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_none()
+                    .child(
+                        Button::new(("row-edit", index))
+                            .xsmall()
+                            .label("Edit")
+                            .on_click(cx.listener(move |launcher, _, window, cx| {
+                                cx.stop_propagation();
+                                launcher.open_edit_profile(&id_edit, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(("row-connect", index))
+                            .xsmall()
+                            .primary()
+                            .label("Connect")
+                            .on_click(cx.listener(move |launcher, _, window, cx| {
+                                cx.stop_propagation();
+                                launcher.connect_profile(&id_play, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(("row-del", index))
+                            .xsmall()
+                            .ghost()
+                            .icon(UiIcon::default().path("icons/trash.svg"))
+                            .on_click(cx.listener(move |launcher, _, _, cx| {
+                                cx.stop_propagation();
+                                launcher.delete_profile(&id_del, cx);
+                            })),
+                    ),
+            )
+    }
+
+    // ---- Computer Settings Editor Screen (Same shell + unified header & cards) ----
+
+    fn render_editor_pane(&self, ui: UiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let file = self
+            .file
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned());
+        let changed = self.settings.file.to_bytes() != self.saved;
+
+        let (title_text, subtitle_text) = if let Some(ref file) = file {
+            (
+                file.clone(),
+                "Connection file — save to your library or connect directly".to_owned(),
+            )
+        } else if self.editing_profile_id.is_some() {
+            let name = self.profile_name.read(cx).value().to_string();
+            (
+                if name.trim().is_empty() {
+                    "Edit Computer".to_owned()
+                } else {
+                    name
+                },
+                "Update connection, display, redirection, and security settings".to_owned(),
+            )
+        } else {
+            (
+                "Add Computer".to_owned(),
+                "Save a reusable remote computer profile to your library".to_owned(),
+            )
+        };
+
+        let back_btn = Button::new("editor-back")
+            .small()
+            .icon(UiIcon::default().path("icons/arrow-left.svg"))
+            .on_click(cx.listener(|launcher, _, window, cx| {
+                let filter = launcher.filter.clone();
+                launcher.navigate_home(filter, window, cx);
+            }))
+            .into_any_element();
+
+        let header = workspace_header(
+            Some(back_btn),
+            title_text,
+            subtitle_text,
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    Button::new("editor-save-profile")
+                        .label(if self.file.is_some() {
+                            "Save to Library"
+                        } else {
+                            "Save"
+                        })
+                        .on_click(cx.listener(|launcher, _, _, cx| {
+                            launcher.file = None;
+                            launcher.save_editor_profile(cx);
+                        })),
+                )
+                .child(
+                    Button::new("editor-connect")
+                        .primary()
+                        .icon(UiIcon::default().path("icons/play.svg"))
+                        .label(if self.file.is_some() {
+                            "Connect"
+                        } else {
+                            "Save & Connect"
+                        })
+                        .on_click(cx.listener(|launcher, _, window, cx| {
+                            launcher.connect_from_editor(window, cx);
+                        })),
+                )
+                .into_any_element(),
+            ui,
+        );
+
+        let identity_card = h_flex()
+            .p_3p5()
+            .gap_3()
+            .rounded_lg()
+            .bg(ui.card)
+            .border_1()
+            .border_color(ui.border_strong)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(ui.muted)
+                            .child("Computer address"),
+                    )
+                    .child(Input::new(&self.computer)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(div().text_xs().text_color(ui.muted).child("Display name"))
+                    .child(Input::new(&self.profile_name)),
+            )
+            .child(
+                v_flex()
+                    .w(px(148.))
+                    .flex_none()
+                    .gap_1()
+                    .child(div().text_xs().text_color(ui.muted).child("Group"))
+                    .child(Input::new(&self.profile_group)),
+            )
+            .reveal(("editor-id", self.nav_seq), 5., 140);
+
+        let problem = self.problem.clone().map(|problem| {
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(cx.theme().danger.opacity(0.12))
+                .border_1()
+                .border_color(cx.theme().danger.opacity(0.35))
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(problem)
+                .reveal("problem-in", 3., 130)
+        });
+
+        let tabs = TabBar::new("pages")
+            .underline()
+            .selected_index(self.page)
+            .on_click(cx.listener(|launcher, page: &usize, _, cx| {
+                launcher.page = *page;
+                if *page == 3 {
+                    launcher.local_drives = crate::drives::list_drives();
+                } else if *page == PAGES.len() - 1 {
+                    launcher.refresh_security_data();
+                }
+                cx.notify();
+            }))
+            .children(PAGES.iter().map(|(title, _)| Tab::new().label(*title)));
+
+        let settings_card = v_flex()
+            .flex_1()
+            .min_h_0()
+            .rounded_lg()
+            .bg(ui.card)
+            .border_1()
+            .border_color(ui.border_strong)
+            .overflow_hidden()
+            .child(
+                div()
+                    .px_3p5()
+                    .pt_1p5()
+                    .border_b_1()
+                    .border_color(ui.border)
+                    .child(tabs),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_flex()
+                        .id(("page", self.page))
+                        .size_full()
+                        .p_4()
+                        .gap_3()
+                        .children(self.controls(cx))
+                        .overflow_y_scrollbar()
+                        .reveal(("tab-in", self.page), 6., 150),
+                ),
+            );
+
+        let editing_id_dup = self.editing_profile_id.clone();
+        let editing_id_del = self.editing_profile_id.clone();
+        let footer = h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .when(file.is_some(), |row| {
+                        row.child(
+                            Button::new("save-rdp")
+                                .small()
+                                .label("Save .rdp")
+                                .disabled(!changed)
+                                .on_click(cx.listener(|launcher, _, _, cx| {
+                                    launcher.save_rdp_file(false, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("save-rdp-as")
+                            .small()
+                            .label("Export .rdp…")
+                            .on_click(cx.listener(|launcher, _, _, cx| {
+                                launcher.save_rdp_file(true, cx);
+                            })),
+                    )
+                    .when_some(file, |row, file| {
+                        row.child(div().text_xs().text_color(ui.muted).truncate().child(
+                            if changed {
+                                format!("Unsaved: {file}")
+                            } else {
+                                file
+                            },
+                        ))
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .when_some(editing_id_dup, |row, id| {
+                        row.child(
+                            Button::new("editor-duplicate")
+                                .small()
+                                .icon(UiIcon::default().path("icons/copy.svg"))
+                                .label("Duplicate")
+                                .on_click(cx.listener(move |launcher, _, _, cx| {
+                                    launcher.duplicate_profile(&id, cx);
+                                })),
+                        )
+                    })
+                    .when_some(editing_id_del, |row, id| {
+                        row.child(
+                            Button::new("editor-delete")
+                                .small()
+                                .danger()
+                                .icon(UiIcon::default().path("icons/trash.svg"))
+                                .label("Delete")
+                                .on_click(cx.listener(move |launcher, _, _, cx| {
+                                    launcher.delete_profile(&id, cx);
+                                })),
+                        )
+                    }),
+            );
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_5()
+            .gap_3p5()
+            .child(header)
+            .child(identity_card)
+            .children(problem)
+            .child(settings_card)
+            .child(footer)
+            .slide_in_x(("editor-pane", self.nav_seq), 10., 160)
+    }
+
+    // ---- Settings & Security Screen (Same shell + unified section cards) ----
+
+    fn render_settings_pane(&self, ui: UiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let mono = cx.theme().mono_font_family.clone();
+        let header = workspace_header(
+            None,
+            "Settings & Security".to_owned(),
+            "Customize the app theme and manage saved logins, certificates, and approvals"
+                .to_owned(),
+            div().into_any_element(),
+            ui,
+        );
+
+        let appearance_card = section_card(
+            "Appearance",
+            "Choose an accent palette or define custom hex colors",
+            ui,
+            v_flex()
+                .gap_2p5()
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(140.))
+                                .flex_none()
+                                .text_sm()
+                                .child("Accent theme"),
+                        )
+                        .child(div().w(px(240.)).child(Select::new(&self.theme_select))),
+                )
+                .child(
+                    div()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .bg(ui.inset)
+                        .border_1()
+                        .border_color(ui.border)
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .text_color(ui.muted)
+                        .child(format!(
+                            "Custom overrides: {}",
+                            crate::theme::config_path().display()
+                        )),
+                )
+                .into_any_element(),
+        )
+        .reveal_staggered(("set-card", (self.nav_seq << 8) | 0), 0, 8., 150, 26);
+
+        let logins_card = section_card(
+            "Saved Logins",
+            "Credentials stored in Windows Credential Manager",
+            ui,
+            v_flex()
+                .gap_1p5()
+                .when(self.saved_logins.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .text_xs()
+                            .text_color(ui.muted)
+                            .child("No saved logins yet."),
+                    )
+                })
+                .children(self.saved_logins.iter().enumerate().map(|(index, entry)| {
+                    let kind = entry.kind;
+                    let host = entry.host.clone();
+                    let kind_label = match kind {
+                        Kind::Computer => "Computer",
+                        Kind::Gateway => "Gateway",
+                    };
+                    h_flex()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(ui.inset)
+                        .border_1()
+                        .border_color(ui.border)
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .truncate()
+                                        .child(entry.host.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(ui.muted)
+                                        .truncate()
+                                        .child(format!("{} · {kind_label}", entry.user)),
+                                ),
+                        )
+                        .child(
+                            Button::new(("forget-login", index))
+                                .xsmall()
+                                .label("Forget")
+                                .on_click(cx.listener(move |launcher, _, _, cx| {
+                                    if let Err(error) = credentials::delete(kind, &host) {
+                                        launcher.problem = Some(format!("{error}").into());
+                                    }
+                                    launcher.refresh_security_data();
+                                    cx.notify();
+                                })),
+                        )
+                }))
+                .into_any_element(),
+        )
+        .reveal_staggered(("set-card", (self.nav_seq << 8) | 1), 1, 8., 150, 26);
+
+        let certs_card =
+            section_card(
+                "Pinned Server Certificates",
+                "Hosts whose self-signed or private CA certificates you trusted",
+                ui,
+                v_flex()
+                    .gap_1p5()
+                    .when(self.trusted_hosts.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(ui.muted)
+                                .child("No pinned certificates."),
+                        )
+                    })
+                    .children(self.trusted_hosts.iter().enumerate().map(
+                        |(index, (endpoint, pin))| {
+                            let ep = endpoint.clone();
+                            let short: String = pin.chars().take(20).collect();
+                            h_flex()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(ui.inset)
+                                .border_1()
+                                .border_color(ui.border)
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .truncate()
+                                                .child(endpoint.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(mono.clone())
+                                                .text_xs()
+                                                .text_color(ui.muted)
+                                                .truncate()
+                                                .child(format!("SHA-256 {short}…")),
+                                        ),
+                                )
+                                .child(
+                                    Button::new(("revoke-cert", index))
+                                        .xsmall()
+                                        .label("Revoke")
+                                        .on_click(cx.listener(move |launcher, _, _, cx| {
+                                            let path = win::data_directory().join("known_hosts");
+                                            if let Ok(mut store) = TrustStore::load(path) {
+                                                let _ = store.remove(&ep);
+                                            }
+                                            launcher.refresh_security_data();
+                                            cx.notify();
+                                        })),
+                                )
+                        },
+                    ))
+                    .into_any_element(),
+            )
+            .reveal_staggered(("set-card", (self.nav_seq << 8) | 2), 2, 8., 150, 26);
+
+        let approvals_card = section_card(
+            "Approved .rdp Files",
+            "External connection files approved to launch without re-confirming redirections",
+            ui,
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(ui.muted)
+                        .child(format!("Approved files: {}", self.approved_count)),
+                )
+                .when(self.approved_count > 0, |row| {
+                    row.child(
+                        Button::new("clear-approvals")
+                            .small()
+                            .label("Clear approvals")
+                            .on_click(cx.listener(|launcher, _, _, cx| {
+                                let path = win::data_directory().join("approved_files");
+                                if let Ok(mut store) = TrustStore::load(path) {
+                                    let _ = store.clear();
+                                }
+                                launcher.refresh_security_data();
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
+        .reveal_staggered(("set-card", (self.nav_seq << 8) | 3), 3, 8., 150, 26);
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_5()
+            .gap_4()
+            .child(header)
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_flex()
+                        .id("settings-scroll")
+                        .size_full()
+                        .pb_4()
+                        .gap_3p5()
+                        .child(appearance_card)
+                        .child(logins_card)
+                        .child(certs_card)
+                        .child(approvals_card)
+                        .overflow_y_scrollbar(),
+                ),
+            )
+            .reveal(("settings-pane", self.nav_seq), 5., 150)
+    }
+
+    // ---- Updates Screen (Same shell + unified section cards) ----
+
+    fn render_updates_pane(&self, ui: UiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let u = &self.updates;
+        let disabled = u.busy() || u.ready || u.leader.is_none();
+        let channel = if win::IS_DEV {
+            "Dev"
+        } else if u.prefs.nightly {
+            "Nightly"
+        } else {
+            "Stable"
+        };
+
+        let action = if u.ready {
+            Button::new("install-update")
+                .primary()
+                .label("Restart and update")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this
+                        .updates
+                        .restart(this.settings.file.to_bytes() != this.saved)
+                    {
+                        window.remove_window()
+                    } else {
+                        cx.notify()
+                    }
+                }))
+                .into_any_element()
+        } else if u.available.is_some() {
+            Button::new("download-update")
+                .primary()
+                .label("Download")
+                .disabled(disabled)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.updates.download();
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            Button::new("check-updates")
+                .primary()
+                .icon(UiIcon::default().path("icons/refresh-cw.svg"))
+                .label("Check now")
+                .disabled(disabled)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.updates.check();
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+
+        let header = workspace_header(
+            None,
+            "Updates".to_owned(),
+            format!(
+                "{} {} · {channel} channel",
+                win::APP_NAME,
+                crate::updates::VERSION
+            ),
+            action,
+            ui,
+        );
+
+        let status_card = section_card(
+            "Version & Status",
+            "Signed updates verified with Ed25519 before installation",
+            ui,
+            v_flex()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(div().text_sm().child(u.status.clone()))
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(ui.accent_soft)
+                                .border_1()
+                                .border_color(ui.accent_border)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(ui.accent)
+                                .child(format!("v{} · {channel}", crate::updates::VERSION)),
+                        ),
+                )
+                .when_some(u.progress, |col, p| {
+                    col.child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_xs().text_color(ui.muted).child(format!("{p}%")))
+                            .child(
+                                div()
+                                    .h(px(6.))
+                                    .w_full()
+                                    .rounded_full()
+                                    .bg(ui.inset)
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(p as f32 / 100.))
+                                            .bg(ui.accent),
+                                    ),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+        .reveal_staggered(("upd-card", (self.nav_seq << 8) | 0), 0, 8., 150, 26);
+
+        let prefs_card = section_card(
+            "Preferences",
+            "Choose which release channel to track",
+            ui,
+            v_flex()
+                .gap_3()
+                .child(
+                    Switch::new("nightly")
+                        .label("Use Nightly preview releases")
+                        .checked(u.prefs.nightly)
+                        .disabled(disabled)
+                        .on_change(cx.listener(|this, value: &bool, _, cx| {
+                            let mut p = this.updates.prefs;
+                            p.nightly = *value;
+                            this.updates.configure(p);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Switch::new("auto-download")
+                        .label("Download updates automatically")
+                        .checked(u.prefs.automatic)
+                        .disabled(disabled)
+                        .on_change(cx.listener(|this, value: &bool, _, cx| {
+                            let mut p = this.updates.prefs;
+                            p.automatic = *value;
+                            this.updates.configure(p);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+        .reveal_staggered(("upd-card", (self.nav_seq << 8) | 1), 1, 8., 150, 26);
+
+        let notes_card = (!u.notes.is_empty()).then(|| {
+            section_card(
+                "Release Notes",
+                "Changes included in the available update",
+                ui,
+                div().text_sm().child(u.notes.clone()).into_any_element(),
+            )
+            .reveal_staggered(("upd-card", (self.nav_seq << 8) | 2), 2, 8., 150, 26)
+        });
+
+        let about_card = section_card(
+            "About",
+            "License and attribution",
+            ui,
+            v_flex()
+                .gap_1()
+                .text_xs()
+                .text_color(ui.muted)
+                .child("Independent software, unaffiliated with Microsoft, the Rust Foundation or the Rust Project.")
+                .child("Apache 2.0 · Third-party notices are in the installation folder.")
+                .into_any_element(),
+        )
+        .reveal_staggered(("upd-card", (self.nav_seq << 8) | 3), 3, 8., 150, 26);
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_5()
+            .gap_4()
+            .child(header)
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_flex()
+                        .id("update-scroll")
+                        .size_full()
+                        .pb_4()
+                        .gap_3p5()
+                        .child(status_card)
+                        .child(prefs_card)
+                        .children(notes_card)
+                        .child(about_card)
+                        .overflow_y_scrollbar(),
+                ),
+            )
+            .reveal(("updates-pane", self.nav_seq), 5., 150)
+    }
+
+    // ---- Shared Editor Controls ----
+
     fn control(&self, control: &'static Control, cx: &mut Context<Self>) -> AnyElement {
         let labeled = |label: &'static str, field: AnyElement| {
             h_flex()
                 .gap_4()
+                .items_center()
                 .child(div().w(px(150.)).flex_none().text_sm().child(label))
                 .child(div().flex_1().min_w_0().child(field))
                 .into_any_element()
         };
-        // Without a gateway, its settings do nothing.
         let disabled =
             |key| matches!(key, "gatewayhostname" | "promptcredentialonce") && !self.uses_gateway();
         match *control {
@@ -1132,6 +3243,7 @@ impl Launcher {
                 label,
                 h_flex()
                     .gap_2()
+                    .items_center()
                     .child(div().flex_1().child(Input::new(&self.texts[width])))
                     .child(
                         div()
@@ -1201,291 +3313,6 @@ impl Launcher {
         column
     }
 
-    fn profiles_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (hover, ring, muted, border) = (
-            cx.theme().accent,
-            cx.theme().ring,
-            cx.theme().muted_foreground,
-            cx.theme().border,
-        );
-        let matching: Vec<_> = self
-            .profiles
-            .iter()
-            .filter(|profile| profile.matches(&self.profile_query))
-            .cloned()
-            .collect();
-        let active_id = self.active_profile_id.clone();
-
-        let header = h_flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(heading("Saved profiles", cx))
-            .child(
-                Button::new("save-profile-toggle")
-                    .xsmall()
-                    .label(if self.active_profile_id.is_some() {
-                        "Update profile"
-                    } else {
-                        "Save current"
-                    })
-                    .on_click(cx.listener(|launcher, _, window, cx| {
-                        launcher.start_save_profile(window, cx);
-                    })),
-            );
-
-        let editor = self.saving_profile.then(|| {
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&self.profile_name).small()),
-                )
-                .child(
-                    div()
-                        .w(px(130.))
-                        .flex_none()
-                        .child(Input::new(&self.profile_group).small()),
-                )
-                .child(
-                    Button::new("commit-profile")
-                        .small()
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|launcher, _, _, cx| launcher.commit_profile(cx))),
-                )
-                .child(
-                    Button::new("cancel-profile")
-                        .small()
-                        .label("Cancel")
-                        .on_click(cx.listener(|launcher, _, _, cx| {
-                            launcher.saving_profile = false;
-                            cx.notify();
-                        })),
-                )
-        });
-
-        let search = (!self.profiles.is_empty()).then(|| Input::new(&self.profile_search).small());
-
-        v_flex()
-            .pt_2()
-            .gap_2()
-            .child(header)
-            .children(editor)
-            .children(search)
-            .when(
-                self.profiles.is_empty() && !self.saving_profile,
-                |section| {
-                    section.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("Save reusable computer settings with names and groups."),
-                    )
-                },
-            )
-            .children(matching.into_iter().enumerate().map(|(index, profile)| {
-                let id_select = profile.id.clone();
-                let id_delete = profile.id.clone();
-                let is_active = active_id.as_deref() == Some(profile.id.as_str());
-                let subtitle = match (profile.username.is_empty(), profile.gateway.is_empty()) {
-                    (true, true) => profile.address.clone(),
-                    (false, true) => format!("{} · {}", profile.address, profile.username),
-                    (true, false) => format!("{} via {}", profile.address, profile.gateway),
-                    (false, false) => {
-                        format!(
-                            "{} · {} via {}",
-                            profile.address, profile.username, profile.gateway
-                        )
-                    }
-                };
-                h_flex()
-                    .id(("profile", index))
-                    .focusable()
-                    .tab_index(0)
-                    .mx(px(-8.))
-                    .px(px(7.))
-                    .py_1()
-                    .gap_2()
-                    .items_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if is_active {
-                        border
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .focus_visible(move |style| style.border_color(ring))
-                    .on_click(
-                        cx.listener(move |launcher, event: &gpui::ClickEvent, window, cx| {
-                            launcher.select_profile(
-                                &id_select,
-                                event.click_count() == 2,
-                                window,
-                                cx,
-                            );
-                        }),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(div().text_sm().truncate().child(profile.name.clone()))
-                                    .when(!profile.group.is_empty(), |row| {
-                                        row.child(
-                                            div()
-                                                .px_1p5()
-                                                .rounded_sm()
-                                                .border_1()
-                                                .border_color(border)
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .child(profile.group.clone()),
-                                        )
-                                    }),
-                            )
-                            .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
-                    )
-                    .child(
-                        Button::new(("delete-profile", index))
-                            .xsmall()
-                            .label("Remove")
-                            .on_click(cx.listener(move |launcher, _, _, cx| {
-                                launcher.delete_profile(&id_delete, cx);
-                            })),
-                    )
-            }))
-    }
-
-    fn security_data_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
-        let logins = v_flex()
-            .gap_1p5()
-            .child(heading("Saved logins (Windows Credential Manager)", cx))
-            .when(self.saved_logins.is_empty(), |col| {
-                col.child(div().text_xs().text_color(muted).child("No saved logins."))
-            })
-            .children(self.saved_logins.iter().enumerate().map(|(index, entry)| {
-                let kind = entry.kind;
-                let host = entry.host.clone();
-                let kind_label = match kind {
-                    Kind::Computer => "Computer",
-                    Kind::Gateway => "Gateway",
-                };
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(format!("{} · {} ({kind_label})", entry.host, entry.user)),
-                    )
-                    .child(
-                        Button::new(("forget-login", index))
-                            .xsmall()
-                            .label("Forget")
-                            .on_click(cx.listener(move |launcher, _, _, cx| {
-                                if let Err(error) = credentials::delete(kind, &host) {
-                                    launcher.problem = Some(format!("{error}").into());
-                                }
-                                launcher.refresh_security_data();
-                                cx.notify();
-                            })),
-                    )
-            }));
-
-        let certs = v_flex()
-            .gap_1p5()
-            .child(heading("Pinned server certificates", cx))
-            .when(self.trusted_hosts.is_empty(), |col| {
-                col.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("No pinned certificates."),
-                )
-            })
-            .children(
-                self.trusted_hosts
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (endpoint, pin))| {
-                        let ep = endpoint.clone();
-                        let short: String = pin.chars().take(16).collect();
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .child(format!("{endpoint} · {short}…")),
-                            )
-                            .child(
-                                Button::new(("revoke-cert", index))
-                                    .xsmall()
-                                    .label("Revoke")
-                                    .on_click(cx.listener(move |launcher, _, _, cx| {
-                                        let path = win::data_directory().join("known_hosts");
-                                        if let Ok(mut store) = TrustStore::load(path) {
-                                            let _ = store.remove(&ep);
-                                        }
-                                        launcher.refresh_security_data();
-                                        cx.notify();
-                                    })),
-                            )
-                    }),
-            );
-
-        let approved = h_flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(format!("Approved .rdp files: {}", self.approved_count)),
-            )
-            .when(self.approved_count > 0, |row| {
-                row.child(
-                    Button::new("clear-approvals")
-                        .xsmall()
-                        .label("Clear approvals")
-                        .on_click(cx.listener(|launcher, _, _, cx| {
-                            let path = win::data_directory().join("approved_files");
-                            if let Ok(mut store) = TrustStore::load(path) {
-                                let _ = store.clear();
-                            }
-                            launcher.refresh_security_data();
-                            cx.notify();
-                        })),
-                )
-            });
-
-        v_flex()
-            .pt_2()
-            .gap_3()
-            .child(logins)
-            .child(certs)
-            .child(approved)
-    }
-
     /// The controls of the open page, with more space where fields end and switches begin.
     fn controls(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (_, controls) = PAGES[self.page];
@@ -1506,234 +3333,173 @@ impl Launcher {
             })
             .collect()
     }
+}
 
-    fn recent_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (hover, ring) = (cx.theme().accent, cx.theme().ring);
-        v_flex()
-            .pt_2()
-            .child(heading("Recent", cx).pb_1())
-            .children(self.recent.iter().enumerate().map(|(index, address)| {
-                let address = address.clone();
-                h_flex()
-                    .id(("recent", index))
-                    .focusable()
-                    .tab_index(0)
-                    // The text is level with everything else, and the highlight reaches past it.
-                    .mx(px(-8.))
-                    .px(px(7.))
-                    .h_8()
-                    .flex_none()
-                    .text_sm()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .focus_visible(move |style| style.border_color(ring))
-                    .child(div().min_w_0().truncate().child(address.clone()))
-                    .on_click(
-                        cx.listener(move |launcher, event: &gpui::ClickEvent, window, cx| {
-                            launcher.settings.set_text("full address", &address);
-                            launcher.problem = None;
-                            launcher.fill(window, cx);
-                            if event.click_count() == 2 {
-                                launcher.connect(window, cx);
-                            }
-                        }),
-                    )
-                    .reveal(("recent-in", index), 4., 155 + 15 * index.min(5) as u64)
-            }))
-    }
+fn workspace_header(
+    leading: Option<AnyElement>,
+    title: String,
+    subtitle: String,
+    actions: AnyElement,
+    ui: UiPalette,
+) -> gpui::Div {
+    h_flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2p5()
+                .children(leading)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(ui.muted)
+                                .truncate()
+                                .child(subtitle),
+                        ),
+                ),
+        )
+        .child(div().flex_none().child(actions))
+}
+
+fn section_card(
+    title: &'static str,
+    subtitle: &'static str,
+    ui: UiPalette,
+    content: AnyElement,
+) -> gpui::Div {
+    v_flex()
+        .w_full()
+        .p_4()
+        .gap_3()
+        .rounded_lg()
+        .bg(ui.card)
+        .border_1()
+        .border_color(ui.border_strong)
+        .child(
+            v_flex()
+                .gap(px(1.))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(div().text_xs().text_color(ui.muted).child(subtitle)),
+        )
+        .child(content)
+}
+
+fn card_icon_btn(
+    id: (&'static str, usize),
+    icon_path: &'static str,
+    hover_bg: u32,
+    hover_fg: u32,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .size(px(24.))
+        .rounded(px(5.))
+        .bg(rgba(0x09090BD6))
+        .border_1()
+        .border_color(rgba(0xFFFFFF29))
+        .text_color(rgb(0xF8FAFC))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |style| {
+            style
+                .bg(rgb(hover_bg))
+                .border_color(rgb(hover_bg))
+                .text_color(rgb(hover_fg))
+        })
+        .on_click(on_click)
+        .child(UiIcon::default().path(icon_path).size(px(12.)))
+}
+
+fn sidebar_label(text: &'static str, ui: UiPalette) -> gpui::Div {
+    div()
+        .px_2p5()
+        .pb_1()
+        .text_size(px(10.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(ui.muted.opacity(0.8))
+        .child(text)
 }
 
 fn heading(text: &'static str, cx: &App) -> gpui::Div {
     div()
-        .text_sm()
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
         .child(text)
 }
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.updates.visible {
-            return v_flex()
-                .size_full()
-                .bg(cx.theme().background)
-                .child(title::bar(true, window, cx))
-                .child(div().flex_1().min_h_0().child(self.updates_page(cx)));
-        }
-        let file = self
-            .file
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned());
-        let changed = self.settings.file.to_bytes() != self.saved;
-        let connect = h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&self.computer).large()),
-            )
-            .child(
-                Button::new("connect")
-                    .primary()
-                    .large()
-                    .h(px(LARGE_INPUT))
-                    .min_w(px(BUTTON_WIDTH))
-                    .label("Connect")
-                    .on_click(cx.listener(|launcher, _, window, cx| launcher.connect(window, cx))),
-            );
-        let problem = self.problem.clone().map(|problem| {
-            div()
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .child(problem)
-                .reveal("problem-in", 3., 130)
-        });
-        let tabs = TabBar::new("pages")
-            .underline()
-            .selected_index(self.page)
-            .on_click(cx.listener(|launcher, page: &usize, _, cx| {
-                launcher.page = *page;
-                if *page == 3 {
-                    launcher.local_drives = crate::drives::list_drives();
-                } else if *page == PAGES.len() - 1 {
-                    launcher.refresh_security_data();
-                }
-                cx.notify();
-            }))
-            .children(PAGES.iter().map(|(title, _)| Tab::new().label(*title)));
-        // As wide as the window, so that the scroll bar is at its edge and the outlines of focused
-        // fields are not cut off.
-        let page = div().flex_1().min_h_0().mx(px(-MARGIN)).child(
-            v_flex()
-                .id(("page", self.page))
-                .size_full()
-                .px(px(MARGIN))
-                .py_1()
-                .gap_3()
-                .children(self.controls(cx))
-                .when(self.page == 0, |page| page.child(self.profiles_section(cx)))
-                .when(self.page == 0 && !self.recent.is_empty(), |page| {
-                    page.child(self.recent_list(cx))
-                })
-                .when(self.page == 4, |page| {
-                    page.child(
-                        v_flex()
-                            .pt_2()
-                            .gap_2()
-                            .child(heading("Theme", cx))
-                            .child(
-                                h_flex()
-                                    .gap_4()
-                                    .child(
-                                        div()
-                                            .w(px(150.))
-                                            .flex_none()
-                                            .text_sm()
-                                            .child("Accent theme"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(Select::new(&self.theme_select)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "Custom overrides can be set in {}",
-                                        crate::theme::config_path().display()
-                                    )),
-                            ),
-                    )
-                })
-                .when(self.page == PAGES.len() - 1, |page| {
-                    page.child(self.security_data_section(cx))
-                })
-                .overflow_y_scrollbar(),
-        );
-        let button = |id: &'static str, label: &'static str| {
-            Button::new(id).label(label).min_w(px(BUTTON_WIDTH))
+        let ui = UiPalette::current(cx);
+        let workspace: AnyElement = match self.screen {
+            Screen::Home => self.render_home_pane(ui, cx),
+            Screen::Editor => self.render_editor_pane(ui, cx),
+            Screen::Settings => self.render_settings_pane(ui, cx),
+            Screen::Updates => self.render_updates_pane(ui, cx),
         };
-        let files = h_flex()
-            .gap_2()
-            .child(
-                button("open", "Open…")
-                    .on_click(cx.listener(|launcher, _, window, cx| launcher.open(window, cx))),
-            )
-            .child(
-                button("save", "Save")
-                    .disabled(file.is_some() && !changed)
-                    .on_click(cx.listener(|launcher, _, _, cx| launcher.save(false, cx))),
-            )
-            .child(
-                button("save-as", "Save as…")
-                    .on_click(cx.listener(|launcher, _, _, cx| launcher.save(true, cx))),
-            )
-            .child(
-                Button::new("updates")
-                    .label(if self.updates.ready {
-                        "Update ready"
-                    } else if self.updates.available.is_some() {
-                        "Update available"
-                    } else {
-                        "Updates"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.updates.visible = true;
-                        cx.notify();
-                    })),
-            )
-            .when_some(file, |row, file| {
-                row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pl_2()
-                        .truncate()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(match changed {
-                            true => format!("Not saved: {file}"),
-                            false => file,
-                        })
-                        .reveal(("file-state", usize::from(changed)), 2., 120),
-                )
-            });
+
         v_flex()
+            .relative()
             .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
+            .track_focus(&self.home_focus)
+            .on_key_down(cx.listener(Self::on_home_key_down))
+            .bg(ui.canvas)
+            .text_color(ui.fg)
             .child(title::bar(true, window, cx))
             .child(
-                v_flex()
+                h_flex()
                     .flex_1()
                     .min_h_0()
-                    .p(px(MARGIN))
-                    .pt_3()
-                    .gap_4()
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .child(connect.reveal("connect-in", 5., 155))
-                            .children(problem),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .gap_3()
-                            .child(tabs.reveal("tabs-in", 5., 175))
-                            .child(page.reveal(("page-in", self.page), 7., 195)),
-                    )
-                    .child(files.reveal("files-in", 6., 215)),
+                    .size_full()
+                    .border_t_1()
+                    .border_color(ui.border)
+                    .child(self.render_sidebar(ui, cx))
+                    .child(workspace),
             )
+            .when_some(self.notice.clone(), |root, notice| {
+                root.child(
+                    h_flex()
+                        .absolute()
+                        .bottom(px(16.))
+                        .right(px(18.))
+                        .px_3p5()
+                        .py_2()
+                        .gap_2()
+                        .items_center()
+                        .rounded_lg()
+                        .bg(ui.accent)
+                        .text_color(ui.on_accent)
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(UiIcon::default().path("icons/zap.svg").size(px(13.)))
+                        .child(notice)
+                        .reveal(("toast", self.notice_seq), 10., 160),
+                )
+            })
     }
 }
 

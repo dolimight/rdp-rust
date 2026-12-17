@@ -92,6 +92,10 @@ const RESIZE_DELAY_MS: u32 = 150;
 /// Limit redundant small TCP writes. Clicks, wheel events and keys always flush immediately.
 const MOVE_INTERVAL: Duration = Duration::from_millis(4);
 
+/// Environment variable passed by the launcher when starting a saved profile session so the
+/// session can capture a fresh thumbnail preview on disconnect.
+pub const PROFILE_ID_ENV: &str = "RDP_RUST_PROFILE_ID";
+
 pub struct Options {
     pub settings: Settings,
     /// Keep nothing on this computer.
@@ -263,6 +267,7 @@ pub fn run(options: Options) -> anyhow::Result<()> {
     });
     win::attach(window, &*session);
     let result = session.run();
+    session.save_profile_thumbnail();
     session.unhook();
     let engine = session.engine.take();
     // SAFETY: the window belongs to this thread; the state is detached before it goes away.
@@ -326,6 +331,36 @@ impl Session {
         self.finished.set(true);
         // SAFETY: wakes the message loop, which may be waiting.
         let _ = unsafe { PostMessageW(Some(self.window), WM_NULL, WPARAM(0), LPARAM(0)) };
+    }
+
+    fn save_profile_thumbnail(&self) {
+        if self.options.public {
+            return;
+        }
+        let Ok(profile_id) = std::env::var(PROFILE_ID_ENV) else {
+            return;
+        };
+        let profile_id = profile_id.trim();
+        if profile_id.is_empty() {
+            return;
+        }
+        let snapshot = {
+            let engine = self.engine.borrow();
+            engine.as_ref().and_then(|e| e.frames.snapshot())
+        };
+        let Some((width, height, pixels)) = snapshot else {
+            return;
+        };
+        match screenshot::encode_thumbnail_bmp(width, height, &pixels, 320, 180) {
+            Ok(bmp) => {
+                if let Err(error) =
+                    crate::profiles::ProfileStore::open_default().save_thumbnail(profile_id, &bmp)
+                {
+                    tracing::debug!(%error, profile_id, "Unable to save profile thumbnail");
+                }
+            }
+            Err(error) => tracing::debug!(%error, "Unable to encode profile thumbnail"),
+        }
     }
 
     // ---- Connecting ----

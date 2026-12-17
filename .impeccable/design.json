@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-17T22:38:00Z",
+  "title": "Design System: RDP Rust",
+  "extensions": {
+    "colorMeta": {
+      "obsidian-canvas": {
+        "role": "neutral",
+        "displayName": "Obsidian Canvas",
+        "canonical": "#09090b",
+        "tonalRamp": ["#050506", "#09090b", "#111112", "#18181a", "#27272a", "#52525b", "#a1a1aa", "#f4f4f5"]
+      },
+      "carbon-card": {
+        "role": "neutral",
+        "displayName": "Carbon Card",
+        "canonical": "#111112",
+        "tonalRamp": ["#09090b", "#111112", "#18181a", "#232326", "#3f3f46", "#71717a", "#d4d4d8", "#fafafa"]
+      },
+      "chalk-ink": {
+        "role": "neutral",
+        "displayName": "Chalk Ink",
+        "canonical": "#f1f5f9",
+        "tonalRamp": ["#0f172a", "#1e293b", "#334155", "#64748b", "#94a3b8", "#cbd5e1", "#e2e8f0", "#f1f5f9"]
+      },
+      "signal-sky": {
+        "role": "primary",
+        "displayName": "Signal Sky",
+        "canonical": "#38bdf8",
+        "tonalRamp": ["#082f49", "#0c4a6e", "#0369a1", "#0284c7", "#0ea5e9", "#38bdf8", "#7dd3fc", "#e0f2fe"]
+      },
+      "forge-amber": {
+        "role": "primary",
+        "displayName": "Forge Amber",
+        "canonical": "#ea7837",
+        "tonalRamp": ["#431407", "#7c2d12", "#9a3412", "#c2410c", "#ea7837", "#f5945c", "#fdba74", "#ffedd5"]
+      },
+      "emerald-telemetry": {
+        "role": "secondary",
+        "displayName": "Emerald Telemetry",
+        "canonical": "#34d399",
+        "tonalRamp": ["#022c22", "#064e3b", "#065f46", "#047857", "#10b981", "#34d399", "#6ee7b7", "#d1fae5"]
+      },
+      "violet-group": {
+        "role": "secondary",
+        "displayName": "Violet Group",
+        "canonical": "#a78bfa",
+        "tonalRamp": ["#2e1065", "#4c1d95", "#5b21b6", "#6d28d9", "#8b5cf6", "#a78bfa", "#c4b5fd", "#ede9fe"]
+      },
+      "alert-crimson": {
+        "role": "danger",
+        "displayName": "Alert Crimson",
+        "canonical": "#ef4444",
+        "tonalRamp": ["#450a0a", "#7f1d1d", "#991b1b", "#b91c1c", "#dc2626", "#ef4444", "#f87171", "#fee2e2"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Marketing site hero headline only." },
+      "headline": { "displayName": "Headline", "purpose": "Workspace screen headers and modal dialog titles." },
+      "title": { "displayName": "Title", "purpose": "Computer card names, section card headings, and active nav items." },
+      "body": { "displayName": "Body", "purpose": "Form labels, settings toggles, and status descriptions." },
+      "label": { "displayName": "Label", "purpose": "Uppercase sidebar section headers, feature badges, and timestamps." },
+      "mono": { "displayName": "Monospace", "purpose": "Hostnames, host:port addresses, SHA-256 pins, paths, and latency metrics." }
+    },
+    "shadows": [
+      { "name": "surface-flat", "value": "none", "purpose": "Default rest state for all launcher cards and containers (hairline-flat)." },
+      { "name": "overlay-float", "value": "0 8px 24px rgba(0, 0, 0, 0.45)", "purpose": "Floating Direct2D full-screen toolbar, hover tooltips, and launch toasts." }
+    ],
+    "motion": [
+      { "name": "ease-out-cubic", "value": "cubic-bezier(0.33, 1, 0.68, 1)", "purpose": "Zero-overshoot cubic ease-out used by motion::reveal, reveal_staggered, and slide_in_x." },
+      { "name": "duration-pane", "value": "150ms", "purpose": "Screen switch, Quick Connect bar, and tab page transitions." },
+      { "name": "duration-stagger", "value": "150ms + 24ms * min(index, 8)", "purpose": "Bounded staggered entrance for computer cards and section cards." }
+    ],
+    "breakpoints": [
+      { "name": "launcher-min", "value": "700px" },
+      { "name": "launcher-default", "value": "900px" },
+      { "name": "site-sm", "value": "640px" },
+      { "name": "site-md", "value": "768px" },
+      { "name": "site-lg", "value": "1024px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary CTA for Add PC, Save & Connect, and direct installer downloads.",
+      "html": "<button class=\"ds-btn-primary\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"M8 3v10M3 8h10\" stroke-linecap=\"round\"/></svg>Add PC</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid transparent; border-radius: 6px; background: #38bdf8; color: #0f172a; font-family: 'Geist Variable', 'Segoe UI', sans-serif; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background 0.12s ease; } .ds-btn-primary:hover { background: #7dd3fc; } .ds-btn-primary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Action Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Secondary action button for Quick Connect, Edit, Save, and Export .rdp.",
+      "html": "<button class=\"ds-btn-secondary\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\"><path d=\"M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5Z\" stroke-linejoin=\"round\"/></svg>Quick</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; background: #111112; color: #f1f5f9; font-family: 'Geist Variable', 'Segoe UI', sans-serif; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; } .ds-btn-secondary:hover { background: #18181a; border-color: rgba(255,255,255,0.22); } .ds-btn-secondary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }"
+    },
+    {
+      "name": "Search Input",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Pure obsidian search bar with leading icon and clean hairline focus state.",
+      "html": "<div class=\"ds-search-wrap\"><svg class=\"ds-search-ico\" width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><circle cx=\"7\" cy=\"7\" r=\"4.5\"/><path d=\"M10.5 10.5 14 14\" stroke-linecap=\"round\"/></svg><input class=\"ds-input\" placeholder=\"Search computers, hosts, users…\" /></div>",
+      "css": ".ds-search-wrap { position: relative; display: inline-flex; align-items: center; width: 280px; } .ds-search-ico { position: absolute; left: 10px; color: #94a3b8; pointer-events: none; } .ds-input { width: 100%; height: 32px; padding: 0 10px 0 30px; border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; background: #09090b; color: #f1f5f9; font-family: 'Geist Variable', 'Segoe UI', sans-serif; font-size: 12.5px; outline: none; transition: border-color 0.12s ease; } .ds-input::placeholder { color: #94a3b8; } .ds-input:focus { border-color: #38bdf8; }"
+    },
+    {
+      "name": "Sidebar Navigation Item",
+      "kind": "nav",
+      "refersTo": "nav-item-active",
+      "description": "Persistent left-rail item with active soft accent tint and right-aligned pill counter.",
+      "html": "<button class=\"ds-nav-item ds-nav-active\"><span class=\"ds-nav-left\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"><rect x=\"1.5\" y=\"2.5\" width=\"13\" height=\"9\" rx=\"1.5\"/><path d=\"M5.5 14h5M8 11.5V14\" stroke-linecap=\"round\"/></svg>All Computers</span><span class=\"ds-nav-pill\">6</span></button>",
+      "css": ".ds-nav-item { display: flex; align-items: center; justify-content: space-between; width: 184px; height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid rgba(56,189,248,0.45); background: rgba(56,189,248,0.14); color: #f1f5f9; font-family: 'Geist Variable', 'Segoe UI', sans-serif; font-size: 13px; font-weight: 500; cursor: pointer; } .ds-nav-left { display: inline-flex; align-items: center; gap: 8px; } .ds-nav-left svg { color: #38bdf8; } .ds-nav-pill { padding: 1px 6px; border-radius: 9999px; background: #38bdf8; color: #0f172a; font-size: 10.5px; font-weight: 600; }"
+    },
+    {
+      "name": "Saved Computer Card",
+      "kind": "card",
+      "refersTo": "pc-card",
+      "description": "Double-click computer card with gradient/thumbnail preview, badges, and hover-only actions.",
+      "html": "<div class=\"ds-pc-card\"><div class=\"ds-pc-prev\"><div class=\"ds-pc-mon\"><div class=\"ds-pc-bar\"><i class=\"ds-dot-accent\"></i><i></i><i></i></div><div class=\"ds-pc-lines\"><span style=\"width:34px\"></span><span style=\"width:22px\"></span></div></div><div class=\"ds-pc-stand\"></div><div class=\"ds-pc-badges\"><span class=\"ds-chip\">Multi-Mon</span><span class=\"ds-chip\">Gateway</span></div></div><div class=\"ds-pc-body\"><div class=\"ds-pc-name\">Studio Workstation</div><div class=\"ds-pc-host\">studio.corp.local:3389</div><div class=\"ds-pc-meta\"><span>CORP\\wesley</span><span>2m ago</span></div></div></div>",
+      "css": ".ds-pc-card { width: 208px; border-radius: 8px; overflow: hidden; background: #111112; border: 1px solid rgba(255,255,255,0.12); color: #f1f5f9; font-family: 'Geist Variable', 'Segoe UI', sans-serif; cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; } .ds-pc-card:hover { background: #18181a; border-color: rgba(56,189,248,0.45); } .ds-pc-prev { position: relative; height: 94px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-bottom: 10px; background: linear-gradient(135deg, #101c26, #09090b); border-bottom: 1px solid rgba(255,255,255,0.08); } .ds-pc-mon { width: 58px; height: 36px; border-radius: 5px; background: rgba(9,9,11,0.68); border: 1px solid rgba(255,255,255,0.2); overflow: hidden; } .ds-pc-bar { height: 8px; padding: 0 4px; display: flex; align-items: center; gap: 2.5px; background: rgba(255,255,255,0.1); } .ds-pc-bar i { width: 3px; height: 3px; border-radius: 9999px; background: rgba(255,255,255,0.35); } .ds-pc-bar .ds-dot-accent { background: #38bdf8; } .ds-pc-lines { padding: 6px; display: flex; flex-direction: column; gap: 3.5px; } .ds-pc-lines span { height: 3px; border-radius: 9999px; background: rgba(255,255,255,0.22); } .ds-pc-stand { width: 20px; height: 3px; margin-top: 3px; border-radius: 9999px; background: rgba(255,255,255,0.28); } .ds-pc-badges { position: absolute; left: 6px; bottom: 6px; display: flex; gap: 4px; } .ds-chip { padding: 1.5px 6px; border-radius: 4px; background: rgba(9,9,11,0.84); border: 1px solid rgba(255,255,255,0.14); color: #e2e8f0; font-size: 10px; font-weight: 600; } .ds-pc-body { padding: 10px 12px; } .ds-pc-name { font-size: 13.5px; font-weight: 600; } .ds-pc-host { font-family: 'JetBrains Mono Variable', Consolas, monospace; font-size: 11.5px; color: #94a3b8; margin-top: 2px; } .ds-pc-meta { display: flex; justify-content: space-between; font-size: 11px; color: #94a3b8; margin-top: 6px; }"
+    },
+    {
+      "name": "Feature Badge Chip",
+      "kind": "chip",
+      "refersTo": "badge-chip",
+      "description": "Compact 10px translucent obsidian badge communicating session capabilities.",
+      "html": "<span class=\"ds-badge\">Remote Guard</span>",
+      "css": ".ds-badge { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px; background: rgba(9,9,11,0.84); border: 1px solid rgba(255,255,255,0.14); color: #e2e8f0; font-family: 'Geist Variable', 'Segoe UI', sans-serif; font-size: 10px; font-weight: 600; }"
+    },
+    {
+      "name": "Full-Screen Session Toolbar",
+      "kind": "custom",
+      "refersTo": "button-secondary",
+      "description": "Edge-docked Direct2D floating session bar with live telemetry and quick session actions.",
+      "html": "<div class=\"ds-bar\"><span class=\"ds-bar-title\">Studio Workstation</span><span class=\"ds-bar-stat\">14 ms</span><button class=\"ds-bar-btn\" title=\"Send Ctrl+Alt+Del\">CAD</button><button class=\"ds-bar-btn\" title=\"Screenshot\">Shot</button><button class=\"ds-bar-btn ds-bar-close\" title=\"Close\">✕</button></div>",
+      "css": ".ds-bar { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 12px; border-radius: 10px; background: rgba(17,17,18,0.94); border: 1px solid rgba(255,255,255,0.14); box-shadow: 0 8px 24px rgba(0,0,0,0.45); color: #f1f5f9; font-family: 'Geist Variable', 'Segoe UI', sans-serif; font-size: 12px; } .ds-bar-title { font-weight: 600; } .ds-bar-stat { font-family: 'JetBrains Mono Variable', Consolas, monospace; font-size: 11px; color: #34d399; } .ds-bar-btn { height: 22px; padding: 0 7px; border: 0; border-radius: 5px; background: transparent; color: #94a3b8; font: inherit; font-size: 11px; cursor: pointer; } .ds-bar-btn:hover { background: rgba(255,255,255,0.1); color: #f1f5f9; } .ds-bar-close:hover { background: #e81123; color: #fff; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Obsidian Console",
+    "overview": "RDP Rust is a precision stealth instrument built for people who live in terminals, multi-monitor workspaces, and remote desktops. Its visual world starts from pure neutral black—not soft navy or trendy blue-slate—so the interface recedes behind the user's computers, session previews, and technical metadata. Every control earns its pixels through razor-sharp hairline borders, disciplined typographic hierarchy, and immediate keyboard-first responsiveness.\n\nColor is treated strictly as a signal rather than wallpaper. On dark obsidian surfaces, the active accent—Signal Sky in Dev and customizable themes, or Forge Amber in Release and on the marketing site—appears only where the user acts, focuses, or needs to notice state. Motion is short, cubic ease-out, and always respects the operating system's animation preference so the app feels instantaneous rather than theatrical.",
+    "keyCharacteristics": [
+      "Pure neutral obsidian dark surfaces with zero blue-slate wash on the desktop app.",
+      "Hairline-flat geometry with tight tonal elevation steps rather than heavy drop shadows.",
+      "Accent-as-signal discipline: customizable theme presets (`auto`, `blue`, `orange`, `emerald`, `violet`, `neutral`) plus custom `theme.json` overrides.",
+      "Monospace telemetry and hostnames paired with crisp sans-serif UI labels.",
+      "Unified two-column shell across Home, Computer Editor, Settings & Security, and Updates."
+    ],
+    "rules": [
+      {
+        "name": "The Pure Obsidian Rule",
+        "body": "Desktop dark-mode surfaces stay strictly neutral charcoal-black (`#09090b` → `#111112` → `#18181a`). Never introduce blue-gray slate backgrounds (`#0e1117`, `#1e293b`) behind inputs or cards—they clash with GPUI's native black controls.",
+        "section": "colors"
+      },
+      {
+        "name": "The Accent-as-Signal Rule",
+        "body": "Reserve the active theme accent for at most ~10% of any viewport: primary CTAs, active navigation indicators, selected card outlines, focus rings, and progress fills. Never flood entire cards or sidebars with solid accent color.",
+        "section": "colors"
+      },
+      {
+        "name": "The One-Source Theme Rule",
+        "body": "Every accented element in both GPUI (`launcher.rs`, `dialog.rs`) and Direct2D (`paint.rs`, `panel.rs`, `bar.rs`) reads from `crate::theme::current(dark)`. Never hardcode orange or blue hex literals directly in UI components.",
+        "section": "colors"
+      },
+      {
+        "name": "The Monospace Identifier Rule",
+        "body": "Every machine address, port, certificate fingerprint, and filesystem path renders in the monospace stack so visually ambiguous characters (`0`/`O`, `1`/`l`, `:`) remain effortless to verify at a glance.",
+        "section": "typography"
+      },
+      {
+        "name": "The Hairline-Over-Shadow Rule",
+        "body": "Inside the launcher window, convey separation with 1px borders and tight neutral luminance steps (`#09090b` → `#111112` → `#18181a`). Reserve drop shadows exclusively for floating overlays over active remote desktop sessions or transient toasts.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep desktop dark-mode backgrounds pure neutral black (`#09090b` canvas, `#111112` cards, `#18181a` hover) so GPUI inputs and dialogs blend seamlessly.",
+      "Do keep the persistent `204px` left sidebar mounted across Home, Computer Editor, Settings & Security, and Updates so every screen shares one cohesive navigation flow.",
+      "Do reveal secondary card actions (`Play`, `Edit`, `Duplicate`, `Delete`) only on hover or selection so the computer grid stays calm and scannable at rest.",
+      "Do route all accent colors through `crate::theme::current(dark)` and gate all UI transitions behind `motion::enabled()` (`SPI_GETCLIENTAREAANIMATION`), capping staggered card animations at 8 items.",
+      "Do format every hostname, IP, port, SHA-256 fingerprint, and file path in monospace."
+    ],
+    "donts": [
+      "Don't tint the desktop dark theme with blue-slate backgrounds (`#0e1117`, `#181d27`) or drop heavy shadows onto flat launcher cards.",
+      "Don't hardcode orange (`#ea7837`) or blue (`#38bdf8`) hex values inside GPUI views or Direct2D paint routines outside `theme.rs`.",
+      "Don't leave the launcher window open after the user connects to a computer—close it immediately once the session process spawns.",
+      "Don't show raw Windows error codes or stack traces in dialogs; keep copy concise and action-oriented.",
+      "Don't animate session framebuffers or block the RDP transport thread with UI transitions."
+    ]
+  }
+}

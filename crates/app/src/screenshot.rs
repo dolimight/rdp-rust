@@ -66,6 +66,56 @@ pub fn encode_bmp(width: u16, height: u16, pixels: &[u32]) -> anyhow::Result<Vec
     Ok(bmp)
 }
 
+/// Downscales a top-down `0x00RRGGBB` framebuffer to fit within `(max_w, max_h)` while
+/// preserving aspect ratio, and encodes it as a `.bmp` thumbnail for Home Screen cards.
+pub fn encode_thumbnail_bmp(
+    width: u16,
+    height: u16,
+    pixels: &[u32],
+    max_w: u16,
+    max_h: u16,
+) -> anyhow::Result<Vec<u8>> {
+    let (sw, sh) = (usize::from(width), usize::from(height));
+    ensure!(
+        sw > 0 && sh > 0 && pixels.len() >= sw * sh,
+        "Empty remote desktop"
+    );
+    ensure!(max_w > 0 && max_h > 0, "Invalid thumbnail size");
+
+    let scale_w = f64::from(max_w) / sw as f64;
+    let scale_h = f64::from(max_h) / sh as f64;
+    let scale = scale_w.min(scale_h).min(1.0);
+    let tw = ((sw as f64 * scale).round() as usize).clamp(1, usize::from(max_w));
+    let th = ((sh as f64 * scale).round() as usize).clamp(1, usize::from(max_h));
+
+    let mut scaled = vec![0u32; tw * th];
+    for ty in 0..th {
+        let y0 = (ty * sh) / th;
+        let y1 = (((ty + 1) * sh) / th).max(y0 + 1).min(sh);
+        for tx in 0..tw {
+            let x0 = (tx * sw) / tw;
+            let x1 = (((tx + 1) * sw) / tw).max(x0 + 1).min(sw);
+            let mut r = 0u64;
+            let mut g = 0u64;
+            let mut b = 0u64;
+            let mut count = 0u64;
+            for sy in y0..y1 {
+                let row = &pixels[sy * sw..sy * sw + sw];
+                for &px in &row[x0..x1] {
+                    r += u64::from((px >> 16) & 0xFF);
+                    g += u64::from((px >> 8) & 0xFF);
+                    b += u64::from(px & 0xFF);
+                    count += 1;
+                }
+            }
+            let count = count.max(1);
+            scaled[ty * tw + tx] =
+                (((r / count) as u32) << 16) | (((g / count) as u32) << 8) | ((b / count) as u32);
+        }
+    }
+    encode_bmp(tw as u16, th as u16, &scaled)
+}
+
 /// Copies the remote desktop snapshot to the Windows clipboard as `CF_DIB`.
 pub fn copy_to_clipboard(
     window: HWND,
@@ -149,5 +199,15 @@ mod tests {
             &bmp[pixel_start + 4..pixel_start + 8],
             &[0xFF, 0x00, 0x00, 0xFF]
         );
+    }
+
+    #[test]
+    fn encodes_downscaled_thumbnail_bmp() {
+        let pixels = vec![0x0038BDF8u32; 640 * 360];
+        let bmp = encode_thumbnail_bmp(640, 360, &pixels, 320, 180).unwrap();
+        assert_eq!(&bmp[0..2], b"BM");
+        let w = i32::from_le_bytes(bmp[18..22].try_into().unwrap());
+        let h = i32::from_le_bytes(bmp[22..26].try_into().unwrap());
+        assert_eq!((w, h), (320, 180));
     }
 }
