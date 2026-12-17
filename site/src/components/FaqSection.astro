@@ -1,0 +1,47 @@
+---
+import { FAQ_ITEMS } from "@/data/faq"
+---
+
+<section id="faq" aria-labelledby="faq-heading" class="border-b border-border py-16 sm:py-20">
+  <div class="mx-auto max-w-5xl px-5 sm:px-8">
+    <h2
+      id="faq-heading"
+      class="mb-2 text-balance text-2xl font-bold tracking-[-0.025em] text-white sm:text-3xl"
+    >
+      Common questions
+    </h2>
+    <p class="mb-8 max-w-xl text-sm text-muted-foreground sm:text-base">
+      Quick answers about compatibility, privacy, and how RDP Rust runs on Windows
+    </p>
+
+    <div class="divide-y divide-border border border-white/[0.15] bg-[#0c0e13]/90">
+      {
+        FAQ_ITEMS.map((item) => (
+          <details class="group">
+            <summary class="flex min-h-12 cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-sm font-semibold text-white transition-colors hover:bg-white/[0.03] [&::-webkit-details-marker]:hidden">
+              <span>{item.question}</span>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                class="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-open:rotate-45 group-open:text-rust-bright"
+              >
+                <path d="M12 5v14" />
+                <path d="M5 12h14" />
+              </svg>
+            </summary>
+            <div class="px-5 pb-5 text-sm leading-relaxed text-muted-foreground">
+              {item.answer}
+            </div>
+          </details>
+        ))
+      }
+    </div>
+  </div>
+</section>

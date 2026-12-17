@@ -1,0 +1,65 @@
+---
+import Layout from "@/layouts/Layout.astro"
+import SiteHeader from "@/components/SiteHeader.astro"
+import { HeroWalkthrough } from "@/components/HeroWalkthrough"
+import { PipelineSection } from "@/components/PipelineSection"
+import FeaturesSection from "@/components/FeaturesSection.astro"
+import { ConnectionBarDemo } from "@/components/ConnectionBarDemo"
+import FaqSection from "@/components/FaqSection.astro"
+import { ReleaseSection } from "@/components/ReleaseSection"
+import { GitHubIcon } from "@/components/GitHubIcon"
+---
+
+<Layout>
+  <SiteHeader />
+
+  <main id="main-content">
+    <HeroWalkthrough client:idle />
+    <PipelineSection client:visible />
+    <FeaturesSection />
+    <ConnectionBarDemo client:visible />
+    <FaqSection />
+    <ReleaseSection client:visible />
+  </main>
+
+  <footer class="border-t border-border py-8">
+    <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-5 font-mono text-xs text-[#9ca3b2] sm:px-8">
+      <span>RDP Rust | Apache-2.0 | GPUI, Direct3D 11, IronRDP</span>
+      <div class="flex items-center gap-5">
+        <a
+          href="https://github.com/dolimight/rdp-rust"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-white"
+        >
+          <GitHubIcon className="size-3.5" />
+          <span>GitHub</span>
+        </a>
+        <a
+          href="https://github.com/dolimight/rdp-rust/releases"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-muted-foreground transition-colors hover:text-white"
+        >
+          Releases
+        </a>
+        <a
+          href="https://github.com/dolimight/rdp-rust/blob/main/PRIVACY.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-muted-foreground transition-colors hover:text-white"
+        >
+          Privacy
+        </a>
+        <a
+          href="https://github.com/dolimight/rdp-rust/blob/main/SECURITY.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-muted-foreground transition-colors hover:text-white"
+        >
+          Security
+        </a>
+      </div>
+    </div>
+  </footer>
+</Layout>

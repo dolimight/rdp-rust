@@ -1,0 +1,75 @@
+---
+const SPECS = [
+  { value: "Direct3D 11", label: "GPU drawing" },
+  { value: "1s", label: "Fast reconnect" },
+  { value: "Cert pins", label: "Warns on change" },
+  { value: "Isolated", label: "One process each" },
+]
+---
+
+<section id="features" class="border-b border-border py-16 sm:py-20">
+  <div class="mx-auto max-w-5xl px-5 sm:px-8">
+    <h2 class="mb-2 text-balance text-2xl font-bold tracking-[-0.025em] text-white sm:text-3xl">
+      Fixed the annoying parts of remote desktop
+    </h2>
+    <p class="mb-8 max-w-xl text-sm text-muted-foreground sm:text-base">
+      Better defaults and modern Windows support right out of the box
+    </p>
+
+    <div class="mb-6 grid grid-cols-2 border border-white/[0.16] bg-[#0c0e13]/90 tabular-nums sm:grid-cols-4">
+      {
+        SPECS.map((spec, index) => (
+          <div
+            class:list={[
+              "p-4 sm:p-5",
+              index < 3 && "sm:border-r sm:border-border",
+              index < 2 && "border-b border-border sm:border-b-0",
+              index % 2 === 0 && "border-r border-border sm:border-r",
+            ]}
+          >
+            <div class="text-xl font-bold tracking-[-0.02em] text-white">
+              {spec.value}
+            </div>
+            <div class="mt-1 font-mono text-[10.5px] uppercase text-muted-foreground">
+              {spec.label}
+            </div>
+          </div>
+        ))
+      }
+    </div>
+
+    <div class="grid gap-4 md:grid-cols-2">
+      <div class="border border-border bg-[#0c0e13]/85 p-5 sm:p-6">
+        <h3 class="mb-2 text-base font-semibold text-white">Crisp GPU drawing</h3>
+        <p class="text-sm leading-relaxed text-muted-foreground">
+          Instead of redrawing the whole screen on your CPU, RDP Rust updates only the parts that changed on your GPU with 32-bit color, ClearType text, and automatic resize by default
+        </p>
+        <div class="mt-4 space-y-1 border-t border-border pt-3.5 font-mono text-xs text-[#d4d8e2]">
+          <div>
+            <span class="text-rust-bright">SCALING</span> Sharp 1:1 pixels or smooth resize
+          </div>
+          <div>
+            <span class="text-rust-bright">WINDOWS</span> Works across multiple desktops at once
+          </div>
+        </div>
+      </div>
+
+      <div class="border border-border bg-[#0c0e13]/85 p-5 sm:p-6">
+        <h3 class="mb-2 text-base font-semibold text-white">
+          Safer hosts and faster reconnects
+        </h3>
+        <p class="text-sm leading-relaxed text-muted-foreground">
+          Trusted server certificates are remembered per host so you get a clear warning if one ever changes, and dropped sessions retry every second instead of waiting ten
+        </p>
+        <div class="mt-4 space-y-1 border-t border-border pt-3.5 font-mono text-xs text-[#d4d8e2]">
+          <div>
+            <span class="text-rust-bright">GATEWAY</span> Tries direct first, then RD Gateway
+          </div>
+          <div>
+            <span class="text-rust-bright">PASSWORDS</span> Saved in Windows Credential Manager
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

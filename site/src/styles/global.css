@@ -1,0 +1,177 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: "Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-rust: var(--rust);
+  --color-rust-bright: var(--rust-bright);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root,
+.dark {
+  --background: #07080b;
+  --foreground: #f3f5f8;
+  --card: #0c0e13;
+  --card-foreground: #f3f5f8;
+  --popover: #0c0e13;
+  --popover-foreground: #f3f5f8;
+  --primary: #ff7b29;
+  --primary-foreground: #07080b;
+  --secondary: #141720;
+  --secondary-foreground: #f3f5f8;
+  --muted: #141720;
+  --muted-foreground: #a6adb9;
+  --accent: #1a1e29;
+  --accent-foreground: #f3f5f8;
+  --destructive: #ef4444;
+  --border: rgba(226, 232, 240, 0.1);
+  --input: rgba(226, 232, 240, 0.18);
+  --ring: #ffac49;
+  --rust: #ff621b;
+  --rust-bright: #ff9447;
+  --radius: 0.5rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    @apply font-sans scroll-smooth;
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    text-rendering: optimizeLegibility;
+    background-image:
+      linear-gradient(to right, rgba(226, 232, 240, 0.032) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(226, 232, 240, 0.032) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+
+  ::selection {
+    background: rgba(255, 98, 27, 0.34);
+    color: #ffffff;
+  }
+
+  ::-webkit-scrollbar {
+    width: 9px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #07080b;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(166, 173, 185, 0.24);
+    border: 2px solid #07080b;
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 148, 71, 0.45);
+  }
+}
+
+/* Josh Comeau feathered backdrop-filter header */
+.feathered-header-backdrop {
+  position: absolute;
+  inset: 0;
+  height: 200%;
+  pointer-events: none;
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  background: linear-gradient(to bottom, rgba(7, 8, 11, 0.86) 0% 50%, transparent 50% 100%);
+  mask-image: linear-gradient(to bottom, black 0% 50%, transparent 50% 100%);
+  -webkit-mask-image: linear-gradient(to bottom, black 0% 50%, transparent 50% 100%);
+  z-index: -2;
+}
+
+/* VoidZero architectural corner brackets */
+.bracketed {
+  position: relative;
+  border: 1px solid rgba(226, 232, 240, 0.16);
+  background: rgba(12, 14, 19, 0.9);
+}
+
+.bracketed::before,
+.bracketed::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-color: var(--rust);
+  border-style: solid;
+  pointer-events: none;
+}
+
+.bracketed::before {
+  top: -1px;
+  left: -1px;
+  border-width: 1.5px 0 0 1.5px;
+}
+
+.bracketed::after {
+  bottom: -1px;
+  right: -1px;
+  border-width: 0 1.5px 1.5px 0;
+}
+
+.bracket-tr,
+.bracket-bl {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-color: var(--rust);
+  border-style: solid;
+  pointer-events: none;
+}
+
+.bracket-tr {
+  top: -1px;
+  right: -1px;
+  border-width: 1.5px 1.5px 0 0;
+}
+
+.bracket-bl {
+  bottom: -1px;
+  left: -1px;
+  border-width: 0 0 1.5px 1.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
