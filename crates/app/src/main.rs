@@ -45,15 +45,27 @@ fn main() {
     if let Err(error) = unsafe { OleInitialize(None) } {
         tracing::warn!(%error, "Unable to initialize OLE");
     }
-    if updates::run_helper() {
+    if updates::run_helper() || updates::run_background() {
         return;
     }
-    let cli = match Cli::parse(std::env::args().skip(1)) {
+    let mut open_updates = false;
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|arg| {
+            if arg == updates::ARG_OPEN_UPDATES {
+                open_updates = true;
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    let cli = match Cli::parse(args) {
         Ok(cli) if !cli.help => cli,
         Ok(_) => return usage(Icon::Information, "Command line"),
         Err(error) => return usage(Icon::Error, &error),
     };
-    if let Err(error) = run(&cli) {
+    if let Err(error) = run(&cli, open_updates) {
         tracing::error!("{error:#}");
         dialog::show_error(
             None,
@@ -63,7 +75,7 @@ fn main() {
     }
 }
 
-fn run(cli: &Cli) -> anyhow::Result<()> {
+fn run(cli: &Cli, open_updates: bool) -> anyhow::Result<()> {
     let leader = updates::register(cli.connects())?;
     let file = cli.file.as_deref().map(Path::new);
     if cli.connects() {
@@ -92,7 +104,7 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
             .unwrap_or_default(),
     };
     cli.apply(&mut settings);
-    launcher::run(settings, file.map(Path::to_owned), leader);
+    launcher::run(settings, file.map(Path::to_owned), leader, open_updates);
     Ok(())
 }
 

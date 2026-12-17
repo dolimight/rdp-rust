@@ -89,6 +89,12 @@ Root: HKA; Subkey: "Software\{#Name}\Capabilities"; ValueType: string; ValueName
 Root: HKA; Subkey: "Software\{#Name}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".rdp"; ValueData: "{#Type}"
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#Name}"; ValueData: "Software\{#Name}\Capabilities"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#Program}"; ValueType: string; ValueData: "{app}\{#Program}"; Flags: uninsdeletekey
+#ifndef DevBuild
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#Name}"; ValueData: """{app}\{#Program}"" --background"; Flags: uninsdeletevalue
+#endif
 
 [Run]
+#ifndef DevBuild
+Filename: "{app}\{#Program}"; Parameters: "--background"; Flags: nowait runhidden
+#endif
 Filename: "{app}\{#Program}"; Description: "Start {#Name}"; Flags: nowait postinstall skipifsilent

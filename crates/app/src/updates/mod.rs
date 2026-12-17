@@ -1,6 +1,8 @@
+mod background;
 mod feed;
 mod install;
 use anyhow::Result;
+pub use background::{ARG_OPEN_UPDATES, run as run_background};
 pub use feed::VERSION;
 pub use install::run_helper;
 use serde::{Deserialize, Serialize};
@@ -26,19 +28,35 @@ fn save(name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[derive(Default, Clone, Copy, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Preferences {
     pub nightly: bool,
     pub automatic: bool,
+    #[serde(default = "default_true")]
+    pub background_updates: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            nightly: false,
+            automatic: false,
+            background_updates: true,
+        }
+    }
 }
 impl Preferences {
-    fn load() -> Self {
+    pub(crate) fn load() -> Self {
         fs::read(dir().join("preferences.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Self {
                 nightly: VERSION.contains("-nightly."),
                 automatic: false,
+                background_updates: true,
             })
     }
     pub fn channel(self) -> &'static str {
@@ -51,6 +69,7 @@ pub fn register(session: bool) -> Result<Option<File>> {
         return Ok(None);
     }
     if !session {
+        background::ensure_running(Preferences::load());
         let leader = install::lock("launcher")?;
         if leader.try_lock().is_ok() {
             let guard = install::lock("instances")?;
@@ -83,9 +102,9 @@ pub struct Updates {
     failed_install: bool,
 }
 impl Updates {
-    pub fn new(leader: Option<File>) -> Self {
+    pub fn new(leader: Option<File>, open_updates: bool) -> Self {
         let mut s = Self {
-            visible: false,
+            visible: open_updates,
             prefs: Preferences::default(),
             status: if crate::win::IS_DEV {
                 "In-app updates are disabled in local dev builds".into()
@@ -98,7 +117,11 @@ impl Updates {
             progress: None,
             leader,
             inbox: None,
-            next: Instant::now() + Duration::from_secs(15),
+            next: if open_updates {
+                Instant::now()
+            } else {
+                Instant::now() + Duration::from_secs(15)
+            },
             failures: 0,
             failed_install: false,
         };
@@ -151,10 +174,14 @@ impl Updates {
             self.status = "Unable to save update settings".into();
             return;
         }
+        let channel_changed = self.prefs.nightly != prefs.nightly;
         self.prefs = prefs;
-        self.available = None;
-        self.notes.clear();
-        self.check();
+        background::ensure_running(prefs);
+        if channel_changed || self.available.is_none() {
+            self.available = None;
+            self.notes.clear();
+            self.check();
+        }
     }
     pub fn check(&mut self) {
         if self.busy() || self.ready || self.leader.is_none() {
@@ -226,7 +253,7 @@ impl Updates {
             }
             self.inbox = None;
             self.progress = None;
-            self.next = Instant::now() + Duration::from_secs(240);
+            self.next = Instant::now() + Duration::from_secs(background::CHECK_INTERVAL_SECS);
             match message {
                 Event::Ready(m) => {
                     self.ready = true;
@@ -273,5 +300,19 @@ impl Updates {
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_default_enables_hourly_background_updates() {
+        assert!(Preferences::default().background_updates);
+        let legacy: Preferences =
+            serde_json::from_str(r#"{"nightly":false,"automatic":true}"#).unwrap();
+        assert!(legacy.background_updates);
+        assert!(legacy.automatic);
     }
 }

@@ -41,6 +41,8 @@ pub fn exclusive() -> Result<File> {
 pub fn launch(channel: &str) -> Result<()> {
     let _lease = exclusive()?;
     let (m, _file) = feed::verified(&dir(), channel)?;
+    // Ask any running background tray agent to exit so Setup can overwrite the executable.
+    super::background::stop_running();
     let helper = dir().join("rdp-rust-update.exe");
     fs::copy(std::env::current_exe()?, &helper)?;
     super::save("expected", m.version.as_bytes())?;
@@ -56,6 +58,7 @@ pub fn launch(channel: &str) -> Result<()> {
 }
 
 fn apply(exe: &Path) -> Result<()> {
+    super::background::stop_running();
     let leader = lock("launcher")?;
     let start = Instant::now();
     while leader.try_lock().is_err() {

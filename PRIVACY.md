@@ -13,6 +13,6 @@ Close all sessions before removing local data. Removing settings also resets tru
 
 ## Network requests
 
-The launcher checks GitHub for updates after 15 seconds and every four minutes while open. You can also check manually. GitHub receives normal request metadata including your IP address and client identification. For private releases, the GitHub CLI can use your signed-in account. Downloads use GitHub release storage. See [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+The launcher and its optional background tray monitor check GitHub for signed updates once per hour (and 15–30 seconds after startup) when enabled, and you can disable background checks in **Updates** or check manually. GitHub receives normal request metadata including your IP address and client identification. For private releases, the GitHub CLI can use your signed-in account. Downloads use GitHub release storage. See [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 RDP Rust does not send diagnostic logs or session metrics to the developer

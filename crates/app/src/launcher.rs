@@ -621,7 +621,12 @@ struct Launcher {
 }
 
 /// Shows the window and returns when it is closed.
-pub fn run(settings: Settings, file: Option<PathBuf>, leader: Option<std::fs::File>) {
+pub fn run(
+    settings: Settings,
+    file: Option<PathBuf>,
+    leader: Option<std::fs::File>,
+    open_updates: bool,
+) {
     gpui_platform::application()
         .with_assets(Icons)
         .run(move |cx: &mut App| {
@@ -632,14 +637,15 @@ pub fn run(settings: Settings, file: Option<PathBuf>, leader: Option<std::fs::Fi
                 window_min_size: Some(size(px(700.), px(480.))),
                 ..title::window_options()
             };
-            let opened = cx.open_window(options, |window, cx| {
+            let opened = cx.open_window(options, move |window, cx| {
                 crate::theme::apply(Some(window), cx);
                 if let Ok(RawWindowHandle::Win32(handle)) =
                     window.window_handle().map(|handle| handle.as_raw())
                 {
                     win::set_taskbar_icon(HWND(handle.hwnd.get() as _));
                 }
-                let launcher = cx.new(|cx| Launcher::new(settings, file, leader, window, cx));
+                let launcher =
+                    cx.new(|cx| Launcher::new(settings, file, leader, open_updates, window, cx));
                 cx.new(|cx| Root::new(launcher, window, cx))
             });
             cx.spawn(async move |cx| {
@@ -669,6 +675,7 @@ impl Launcher {
         settings: Settings,
         file: Option<PathBuf>,
         leader: Option<std::fs::File>,
+        open_updates: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -695,7 +702,7 @@ impl Launcher {
             .detach();
         }
 
-        let updates = crate::updates::Updates::new(leader);
+        let updates = crate::updates::Updates::new(leader, open_updates);
         let initial_screen = if updates.visible {
             Screen::Updates
         } else if file.is_some() {
@@ -3119,10 +3126,22 @@ impl Launcher {
 
         let prefs_card = section_card(
             "Preferences",
-            "Choose which release channel to track",
+            "Choose which release channel to track and whether to check hourly in the background",
             ui,
             v_flex()
                 .gap_3()
+                .child(
+                    Switch::new("background-updates")
+                        .label("Run in background and notify hourly when updates are available")
+                        .checked(u.prefs.background_updates)
+                        .disabled(disabled)
+                        .on_change(cx.listener(|this, value: &bool, _, cx| {
+                            let mut p = this.updates.prefs;
+                            p.background_updates = *value;
+                            this.updates.configure(p);
+                            cx.notify();
+                        })),
+                )
                 .child(
                     Switch::new("nightly")
                         .label("Use Nightly preview releases")
