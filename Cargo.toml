@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app"]
+exclude = ["vendor/ironrdp-client", "vendor/ironrdp-mstsgu", "benches/decode-path", "tools/fxc", "tools/test-server"]
+
+[workspace.package]
+version = "0.1.2"
+license = "Apache-2.0"
+edition = "2024"
+publish = false
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true
+lto = "thin"
+
+# Local patches for input scheduling, gateway duplex I/O and transport liveness.
+[patch.crates-io]
+ironrdp-client = { path = "vendor/ironrdp-client" }
+ironrdp-mstsgu = { path = "vendor/ironrdp-mstsgu" }

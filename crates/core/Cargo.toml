@@ -1,0 +1,9 @@
+[package]
+license.workspace = true
+name = "rdp-rust-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2 = "0.10"

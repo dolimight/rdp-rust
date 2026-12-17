@@ -1,0 +1,134 @@
+name: Release RDP Rust
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        type: choice
+        options: [nightly, stable]
+        default: nightly
+        required: true
+      validate_only:
+        description: Check release selection and tool setup without publishing
+        type: boolean
+        default: false
+  schedule:
+    - cron: '8,38 * * * *'
+  push:
+    # Only plain hotfix versions. A published Nightly must not trigger another build.
+    tags: ['v*.*.*', '!v*-*']
+
+concurrency:
+  group: rdp-rust-releases
+  cancel-in-progress: false
+permissions:
+  contents: read
+
+jobs:
+  build:
+    outputs:
+      ref: ${{ steps.release.outputs.ref }}
+      version: ${{ steps.release.outputs.version }}
+      channel: ${{ steps.release.outputs.channel }}
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select release commit
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          node --test scripts/release.test.mjs
+          if ($LASTEXITCODE) { exit 1 }
+          node scripts/release.mjs prepare
+          if ($LASTEXITCODE) { exit 1 }
+          if (Test-Path release-notes.txt) { Get-Content release-notes.txt }
+      - name: Stamp disposable checkout
+        if: steps.release.outputs.ref && !inputs.validate_only
+        run: |
+          git merge-base --is-ancestor ${{ steps.release.outputs.ref }} origin/main
+          if ($LASTEXITCODE) { throw 'Release must be on main' }
+          git checkout --detach ${{ steps.release.outputs.ref }}
+          if ($LASTEXITCODE) { exit 1 }
+          node scripts/release.mjs stamp ${{ steps.release.outputs.version }}
+      - name: Add Git for Windows unzip to PATH
+        if: steps.release.outputs.ref
+        run: |
+          $bin = "$env:ProgramFiles\Git\usr\bin"
+          if (!(Test-Path "$bin\unzip.exe")) {
+            choco install unzip -y --no-progress
+          } else {
+            $bin >> $env:GITHUB_PATH
+          }
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        if: steps.release.outputs.ref
+      - name: Verify release tools
+        if: steps.release.outputs.ref
+        run: |
+          mise exec -- cmake --version
+          if ($LASTEXITCODE) { exit 1 }
+          mise exec -- clang --version
+      - name: Install Windows toolchain
+        if: steps.release.outputs.ref && !inputs.validate_only
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnullvm --profile minimal --component rust-docs
+          if ($LASTEXITCODE) { exit 1 }
+          if (!(Get-Command ISCC.exe -ErrorAction Ignore) -and !(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Validate and package
+        if: steps.release.outputs.ref && !inputs.validate_only
+        run: |
+          mise exec -- python scripts/notices.py --check
+          if ($LASTEXITCODE) { exit 1 }
+          mise run test
+          if ($LASTEXITCODE) { exit 1 }
+          mise exec -- cargo test --locked --manifest-path vendor/ironrdp-mstsgu/Cargo.toml --features rustls --target-dir target/mstsgu
+          if ($LASTEXITCODE) { exit 1 }
+          mise run build
+          if ($LASTEXITCODE) { exit 1 }
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) { $compiler = (Get-Command ISCC.exe).Source }
+          & $compiler installer/rdp-rust.iss
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: steps.release.outputs.ref && !inputs.validate_only
+        with:
+          name: release-input
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            release-notes.txt
+            target/installer/rdp-rust-${{ steps.release.outputs.version }}-setup.exe
+
+  publish:
+    needs: build
+    if: needs.build.outputs.ref && !inputs.validate_only
+    environment: release
+    permissions:
+      contents: write
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      CHANNEL: ${{ needs.build.outputs.channel }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.build.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-input
+      - name: Sign manifest
+        env:
+          RDP_UPDATE_KEY: ${{ secrets.RDP_UPDATE_KEY }}
+        run: node scripts/release.mjs seal $env:VERSION $env:CHANNEL
+      - name: Publish verified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs publish $env:VERSION $env:CHANNEL

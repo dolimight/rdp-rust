@@ -1,0 +1,27 @@
+# Use LLVM MinGW for local builds and Windows release runners.
+[tools]
+"github:mstorsjo/llvm-mingw" = "20261104"
+cmake = "4.5.1"
+
+[env]
+RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnullvm"
+# GPUI normally compiles shaders with fxc.exe from the Windows SDK.
+# `tools/fxc` does the same job with the compiler that is part of Windows.
+GPUI_FXC_PATH = "{{config_root}}/tools/fxc/target/release/fxc.exe"
+
+[tasks.setup]
+description = "Build the shader compiler that GPUI needs"
+run = "cargo build --release --manifest-path tools/fxc/Cargo.toml"
+
+[tasks.build]
+depends = ["setup"]
+run = "pwsh -NoProfile -File scripts/build.ps1"
+
+[tasks.test]
+depends = ["setup"]
+run = "cargo test --workspace --locked"
+
+[tasks.installer]
+description = "Build the installer into target/installer (needs Inno Setup 6)"
+depends = ["build"]
+run = '"{{env.LOCALAPPDATA}}/Programs/Inno Setup 6/ISCC.exe" installer/rdp-rust.iss'

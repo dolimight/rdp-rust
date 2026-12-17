@@ -1,0 +1,20 @@
+target/
+
+# Keep planning documents local
+plans/
+.plans/
+[Pp][Ll][Aa][Nn].md*
+[Pp][Ll][Aa][Nn]-*.md*
+*-[Pp][Ll][Aa][Nn].md*
+/docs/ota-updates.md
+
+# Local design drafts and connection data
+/assets/concepts/
+*.rdp
+*.log
+*.pfx
+*.key
+.env
+/docs/reverse-engineering.md
+/docs/rdp-settings.csv
+/release-notes.txt

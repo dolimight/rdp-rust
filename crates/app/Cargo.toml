@@ -1,0 +1,70 @@
+[package]
+license.workspace = true
+name = "rdp-rust"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rdp-rust-core = { path = "../core" }
+anyhow = "1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
+ring = "0.17"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+sha2 = "0.10"
+gpui = { version = "0.3.0", default-features = false }
+gpui-component = "1.0.0"
+gpui-kit-assets = "1.0.0"
+gpui_platform = "0.3.0"
+ironrdp-client = { version = "0.2.0", default-features = false, features = ["rustls", "gateway", "sound", "clipboard", "rdpdr", "smartcard", "webauthn"] }
+ironrdp-cliprdr = "0.9"
+ironrdp-cliprdr-native = "0.9.1"
+ironrdp-cfg = "0.4"
+ironrdp-connector = "0.13"
+ironrdp-error = "0.2"
+ironrdp-graphics = "0.11"
+ironrdp-mstsgu = "0.1.1"
+ironrdp-pdu = "0.11.1"
+ironrdp-rdpdr-native = "0.9.1"
+ironrdp-session = "0.14"
+ironrdp-tls = { version = "0.3.1", default-features = false, features = ["rustls"] }
+raw-window-handle = "0.6"
+smallvec = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+windows-numerics = "0.3"
+windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security_Credentials",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
