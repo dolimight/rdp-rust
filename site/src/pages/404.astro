@@ -1,0 +1,30 @@
+---
+import ErrorScreen from "@/components/ErrorScreen.astro"
+---
+
+<ErrorScreen
+  pageTitle="404 — Page not found | RDP Rust"
+  pageDescription="The requested route could not be found on the RDP Rust site"
+  code="404"
+  statusBadge="HTTP 404 · Route not found"
+  windowTitle="RDP Rust — Route lookup"
+  windowStateLabel="Unreachable"
+  windowSummary="No matching page exists at this address"
+  titleStart="This route "
+  titleAccent="does not exist"
+  description="The link may be outdated or the address may have a typo. Head back to the launcher or jump straight to a section below"
+  tone="rust"
+  diagnostics={[
+    { label: "Status", value: "404 Not Found", tone: "accent" },
+    { label: "Route", value: "/404", live: "path" },
+    { label: "Gateway", value: "No matching static asset" },
+    { label: "Recovery", value: "Return to rdp-rust.wjochman.dev" },
+  ]}
+  primaryAction={{ label: "Back to home", href: "/" }}
+  secondaryAction={{ label: "Go back", action: "back" }}
+  tertiaryAction={{
+    label: "GitHub Releases",
+    href: "https://github.com/dolimight/rdp-rust/releases",
+    external: true,
+  }}
+/>

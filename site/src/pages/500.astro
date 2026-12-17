@@ -1,0 +1,41 @@
+---
+import ErrorScreen from "@/components/ErrorScreen.astro"
+
+interface Props {
+  error?: unknown
+}
+
+const { error } = Astro.props
+const detail =
+  import.meta.env.DEV && error instanceof Error && error.message
+    ? error.message
+    : "Unexpected application or server error"
+---
+
+<ErrorScreen
+  pageTitle="500 — Unexpected error | RDP Rust"
+  pageDescription="Something went wrong while loading this RDP Rust page"
+  code="500"
+  statusBadge="HTTP 500 · Unexpected error"
+  windowTitle="RDP Rust — Session error"
+  windowStateLabel="Interrupted"
+  windowSummary="The page stopped before it could finish loading"
+  titleStart="Something went "
+  titleAccent="wrong"
+  description="An unexpected error interrupted this request. Try reloading the page, or return to the home page while we look into it"
+  tone="destructive"
+  diagnostics={[
+    { label: "Status", value: "500 Internal Error", tone: "error" },
+    { label: "Route", value: "/500", live: "path" },
+    { label: "Detail", value: detail },
+    { label: "Time", value: "UTC", live: "time" },
+  ]}
+  primaryAction={{ label: "Reload page", action: "reload" }}
+  secondaryAction={{ label: "Back to home", href: "/" }}
+  tertiaryAction={{
+    label: "Report issue",
+    href: "https://github.com/dolimight/rdp-rust/issues",
+    external: true,
+  }}
+  showRetryButton={true}
+/>

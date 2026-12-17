@@ -2,12 +2,15 @@
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
+const isHome = Astro.url.pathname === "/"
+const anchorPrefix = isHome ? "" : "/"
+
 const NAV_ITEMS = [
-  { href: "#launcher", label: "Launcher" },
-  { href: "#how-it-works", label: "How it works" },
-  { href: "#features", label: "Features" },
-  { href: "#toolbar", label: "Toolbar" },
-  { href: "#updates", label: "Updates" },
+  { href: `${anchorPrefix}#launcher`, label: "Launcher" },
+  { href: `${anchorPrefix}#how-it-works`, label: "How it works" },
+  { href: `${anchorPrefix}#features`, label: "Features" },
+  { href: `${anchorPrefix}#toolbar`, label: "Toolbar" },
+  { href: `${anchorPrefix}#updates`, label: "Updates" },
 ]
 ---
 
@@ -21,7 +24,7 @@ const NAV_ITEMS = [
 
   <div class="mx-auto flex h-full max-w-5xl items-center justify-between gap-4 px-5 sm:px-8">
     <a
-      href="#launcher"
+      href={isHome ? "#launcher" : "/"}
       class="inline-flex items-center gap-2.5 text-sm font-bold tracking-tight text-foreground"
     >
       <svg viewBox="0 0 24 24" width="20" height="20" class="size-5 shrink-0" aria-hidden="true">

@@ -1,12 +1,15 @@
 ---
 import "@/styles/global.css"
 import { FAQ_ITEMS } from "@/data/faq"
+import { cn } from "@/lib/utils"
 
 interface Props {
   title?: string
   description?: string
   ogImage?: string
   ogImageAlt?: string
+  noindex?: boolean
+  bodyClass?: string
 }
 
 const {
@@ -14,6 +17,8 @@ const {
   description = "A native Remote Desktop client for Windows built with Rust, Direct3D 11, GPUI, and IronRDP",
   ogImage = "/og-image.png",
   ogImageAlt = "RDP Rust native Windows remote desktop client launcher showing Direct3D 11 GPU rendering and fast reconnect",
+  noindex = false,
+  bodyClass,
 } = Astro.props
 
 const siteUrl = Astro.site ?? new URL("https://rdp-rust.wjochman.dev")
@@ -100,10 +105,14 @@ const structuredData = {
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta
       name="robots"
-      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+      content={
+        noindex
+          ? "noindex, nofollow"
+          : "index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+      }
     />
 
-    <link rel="canonical" href={canonicalUrl.href} />
+    {!noindex && <link rel="canonical" href={canonicalUrl.href} />}
     <link rel="sitemap" href="/sitemap-index.xml" />
 
     <!-- Icons and Web App Manifest -->
@@ -136,10 +145,13 @@ const structuredData = {
     <meta name="twitter:image" content={ogImageUrl.href} />
     <meta name="twitter:image:alt" content={ogImageAlt} />
 
-    <!-- Structured Data (WebSite + SoftwareApplication + FAQPage) -->
-    <script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
+    {
+      !noindex && (
+        <script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
+      )
+    }
   </head>
-  <body class="min-h-screen">
+  <body class={cn("min-h-screen", bodyClass)}>
     <a
       href="#main-content"
       class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-foreground focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-background"

@@ -13,5 +13,10 @@ export default defineConfig({
   vite: {
     plugins: [tailwindcss()],
   },
-  integrations: [react(), sitemap()],
+  integrations: [
+    react(),
+    sitemap({
+      filter: (page) => !/\/(404|500)(\/|\.html)?$/.test(new URL(page).pathname),
+    }),
+  ],
 })
