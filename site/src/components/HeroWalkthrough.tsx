@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { RdpLogo } from "@/components/RdpLogo"
+import { useLatestRelease } from "@/lib/release"
 import { cn } from "@/lib/utils"
 
 type LauncherTab = "general" | "gateway" | "display" | "security"
@@ -76,6 +77,7 @@ export function HeroWalkthrough() {
   const [chapterIdx, setChapterIdx] = useState(0)
   const [activeTab, setActiveTab] = useState<LauncherTab>("general")
   const [reducedMotion, setReducedMotion] = useState(false)
+  const latestRelease = useLatestRelease()
 
   // Interactive launcher state
   const [host, setHost] = useState("studio.example.com")
@@ -172,9 +174,9 @@ export function HeroWalkthrough() {
 
             <div className="mb-6 flex flex-wrap items-center gap-3">
               <a
-                href="https://github.com/dolimight/rdp-rust/releases"
-                target="_blank"
-                rel="noopener noreferrer"
+                href={latestRelease.downloadUrl}
+                target={latestRelease.isDirectDownload ? undefined : "_blank"}
+                rel={latestRelease.isDirectDownload ? undefined : "noopener noreferrer"}
                 className={cn(
                   buttonVariants({ size: "lg" }),
                   "bg-gradient-to-b from-[#ff8f3f] to-[#ff621b] px-5 font-bold text-[#07080b] hover:brightness-110"

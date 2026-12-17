@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use ironrdp_client::rdp::{AutoReconnectDecision, RdpInputEvent, RdpOutputEvent};
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
+use ironrdp_rdpei::RdpeiInputState;
 use rdp_rust_core::address::Address;
 use rdp_rust_core::settings::{Gateway, Settings};
 use rdp_rust_core::trust::{TrustStore, Verdict, fingerprint};
@@ -19,7 +20,10 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT
 use windows::Win32::Graphics::Gdi::{ClientToScreen, HBRUSH, ScreenToClient, ValidateRect};
 use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContext};
+use windows::Win32::UI::Input::Ime::{
+    CFS_POINT, COMPOSITIONFORM, GCS_RESULTSTR, HIMC, ImmAssociateContext, ImmGetCompositionStringW,
+    ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetFocus, GetKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ReleaseCapture,
     SetCapture, VK_CAPITAL, VK_NUMLOCK, VK_PACKET, VK_SCROLL,
@@ -35,9 +39,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowsHookExW, ShowWindow,
     TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOWPLACEMENT, WM_APP, WM_CHAR,
     WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
-    WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
+    WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_IME_COMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NULL, WM_PAINT, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERUP,
+    WM_POINTERUPDATE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
     WM_SIZE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
     WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
@@ -48,10 +53,15 @@ use crate::credentials::{self, Kind, Login, Question};
 use crate::cursor;
 use crate::dialog::{self, Answer, Icon, Prompt};
 use crate::engine::{self, Display, Engine, Start};
-use crate::input::{Button, Key, KeyAction, Keyboard, Mouse, toggle_keys, unicode};
+use crate::input::{
+    Button, Key, KeyAction, Keyboard, Mouse, ctrl_alt_delete, toggle_keys, unicode,
+};
+use crate::monitors;
 use crate::paint::Painter;
 use crate::panel::Panel;
+use crate::pointer::{self, PointerTracker};
 use crate::render::{Renderer, is_device_lost};
+use crate::screenshot;
 use crate::titlebar;
 use crate::view::View;
 use crate::win::{self, Class, attached, instance, monitor_rects, scale};
@@ -71,6 +81,10 @@ const TIMER_RESTORE: usize = 3;
 const TIMER_NETWORK: usize = 4;
 
 const MENU_FULL_SCREEN: usize = 0x10;
+const MENU_CTRL_ALT_DEL: usize = 0x20;
+const MENU_SCREENSHOT: usize = 0x30;
+const MENU_SMART_SIZING: usize = 0x40;
+const MENU_RECONNECT: usize = 0x50;
 
 /// Waiting this long after the last size change keeps a drag from reconfiguring the remote desktop
 /// on every step.
@@ -133,6 +147,8 @@ struct Session {
 
     /// What the remote desktop was last told.
     display: Cell<Display>,
+    smart_sizing: Cell<bool>,
+    sent_multimon: Cell<bool>,
     local_scale: Cell<bool>,
     retry_fullscreen: Cell<bool>,
     sampled_at: Cell<Instant>,
@@ -142,6 +158,9 @@ struct Session {
 
     keyboard: RefCell<Keyboard>,
     mouse: RefCell<Mouse>,
+    rdpei_state: Cell<RdpeiInputState>,
+    pointer_tracker: RefCell<PointerTracker>,
+    text_input_open: Cell<bool>,
     pending_move: Cell<Option<(u16, u16)>>,
     last_move: Cell<Option<Instant>>,
     hook: Cell<HHOOK>,
@@ -180,7 +199,7 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         icon,
         cursor: HCURSOR::default(),
         background: HBRUSH::default(),
-        title: &format!("{title} - RDP Rust"),
+        title: &format!("{title} - {}", win::APP_NAME),
         style: WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         ex_style: Default::default(),
         parent: None,
@@ -214,6 +233,8 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         frame_ready: Cell::new(false),
         modal: Cell::new(false),
         display: Cell::new(Display::new(1024, 768, 96)),
+        smart_sizing: Cell::new(settings.flag("smart sizing")),
+        sent_multimon: Cell::new(false),
         local_scale: Cell::new(false),
         retry_fullscreen: Cell::new(false),
         sampled_at: Cell::new(Instant::now()),
@@ -222,6 +243,9 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         placement: Cell::default(),
         keyboard: RefCell::default(),
         mouse: RefCell::default(),
+        rdpei_state: Cell::default(),
+        pointer_tracker: RefCell::default(),
+        text_input_open: Cell::new(false),
         pending_move: Cell::new(None),
         last_move: Cell::new(None),
         hook: Cell::default(),
@@ -373,6 +397,13 @@ impl Session {
         }
         let display = self.wanted_display();
         self.display.set(display);
+        let multimon_monitors = self.selected_monitors();
+        let monitors = if self.full_screen.get() && self.options.settings.flag("use multimon") {
+            monitors::gcc_layout(&multimon_monitors)
+        } else {
+            None
+        };
+        self.sent_multimon.set(monitors.is_some());
         let computer = self.computer_login.borrow();
         let computer = &computer.as_ref().expect("asked for above").login;
         let gateway = self.gateway_login.borrow();
@@ -389,6 +420,7 @@ impl Session {
                 .filter(|_| self.through_gateway.get())
                 .map(|address| (address, gateway)),
             display,
+            monitors,
             public: self.options.public,
             certificate_check: Arc::new(move |certificate, endpoint, problem| {
                 let question = CertificateQuestion {
@@ -438,7 +470,7 @@ impl Session {
         let in_file = Login {
             user,
             domain,
-            ..Login::default()
+            password: String::new(),
         }
         .full_user();
         let same_user =
@@ -616,8 +648,23 @@ impl Session {
                 let shared = self.gateway_login.borrow().is_none();
                 match failure.refused {
                     Some(kind) => {
-                        let kind = if shared { Kind::Computer } else { kind };
-                        match self.have_login(kind, true) {
+                        let prompt_kind = if shared && kind == Kind::Gateway {
+                            Kind::Computer
+                        } else {
+                            // If a shared login got past the gateway and only the computer
+                            // refused it, keep the working gateway login and re-ask only for the
+                            // computer.
+                            if shared && self.through_gateway.get() && kind == Kind::Computer {
+                                if let Some(known) = self.computer_login.borrow().as_ref() {
+                                    self.gateway_login.replace(Some(Known {
+                                        login: known.login.clone(),
+                                        save: known.save,
+                                    }));
+                                }
+                            }
+                            kind
+                        };
+                        match self.have_login(prompt_kind, true) {
                             true => self.connect(),
                             false => self.finish(),
                         }
@@ -703,6 +750,13 @@ impl Session {
                     }
                 }
             }
+            RdpOutputEvent::RdpeiInputState(state) => self.rdpei_state.set(state),
+            RdpOutputEvent::TextInputArea(area) => {
+                self.text_input_open.set(area.is_some());
+                if let Some(area) = area {
+                    self.position_ime(area.x, area.y, area.height);
+                }
+            }
             RdpOutputEvent::LogonError(error) => {
                 tracing::warn!(?error, "The computer reported a logon problem")
             }
@@ -757,9 +811,7 @@ impl Session {
             self.client_size(),
             0,
             desktop,
-            self.options.settings.flag("smart sizing")
-                || self.local_scale.get()
-                || self.full_screen.get(),
+            self.smart_sizing.get() || self.local_scale.get() || self.full_screen.get(),
         )
     }
 
@@ -837,7 +889,10 @@ impl Session {
         let settings = &self.options.settings;
         // SAFETY: plain calls on this window; the strings are static.
         unsafe {
-            ImmAssociateContext(self.window, HIMC::default());
+            if !settings.flag("enable text input") {
+                ImmAssociateContext(self.window, HIMC::default());
+            }
+            self.bar.set_smart_sizing(self.smart_sizing.get());
             let menu = GetSystemMenu(self.window, false);
             InsertMenuW(
                 menu,
@@ -846,7 +901,35 @@ impl Session {
                 MENU_FULL_SCREEN,
                 w!("Full screen\tCtrl+Alt+Break"),
             )?;
-            InsertMenuW(menu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, None)?;
+            InsertMenuW(
+                menu,
+                1,
+                MF_BYPOSITION | MF_STRING,
+                MENU_CTRL_ALT_DEL,
+                w!("Send Ctrl+Alt+Del\tCtrl+Alt+End"),
+            )?;
+            InsertMenuW(
+                menu,
+                2,
+                MF_BYPOSITION | MF_STRING,
+                MENU_SCREENSHOT,
+                w!("Copy screenshot"),
+            )?;
+            InsertMenuW(
+                menu,
+                3,
+                MF_BYPOSITION | MF_STRING,
+                MENU_SMART_SIZING,
+                w!("Toggle smart sizing"),
+            )?;
+            InsertMenuW(
+                menu,
+                4,
+                MF_BYPOSITION | MF_STRING,
+                MENU_RECONNECT,
+                w!("Reconnect"),
+            )?;
+            InsertMenuW(menu, 5, MF_BYPOSITION | MF_SEPARATOR, 0, None)?;
 
             let dpi = GetDpiForWindow(self.window);
             let (_, work) = monitor_rects(self.window);
@@ -914,7 +997,23 @@ impl Session {
                     GWL_STYLE,
                     (WS_POPUP | WS_CLIPCHILDREN).0 as isize | visible,
                 );
-                let (area, _) = monitor_rects(self.window);
+                let multi = self.options.settings.flag("use multimon")
+                    || self.options.settings.flag("span monitors");
+                let selected = self.selected_monitors();
+                let (area, anchor) = if multi && selected.len() >= 2 {
+                    let bounds = monitors::bounding_rect(&selected);
+                    let primary = monitors::primary_rect(&selected);
+                    let rel = RECT {
+                        left: primary.left - bounds.left,
+                        top: primary.top - bounds.top,
+                        right: primary.right - bounds.left,
+                        bottom: primary.bottom - bounds.top,
+                    };
+                    (bounds, Some(rel))
+                } else {
+                    (monitor_rects(self.window).0, None)
+                };
+                self.bar.set_anchor_rect(anchor);
                 let _ = SetWindowPos(
                     self.window,
                     Some(HWND_TOP),
@@ -928,6 +1027,7 @@ impl Session {
                     self.bar.enter();
                 }
             } else {
+                self.bar.set_anchor_rect(None);
                 self.bar.leave();
                 SetWindowLongPtrW(
                     self.window,
@@ -949,14 +1049,145 @@ impl Session {
         self.update_hook();
     }
 
+    fn selected_monitors(&self) -> Vec<monitors::MonitorInfo> {
+        let all = monitors::enumerate();
+        monitors::select(&all, self.options.settings.text("selectedmonitors"))
+    }
+
     fn on_bar(&self, command: Command) {
         match command {
+            Command::SendCtrlAltDel => {
+                if self.phase.get() == Phase::Connected {
+                    for event in ctrl_alt_delete() {
+                        self.send(event);
+                    }
+                }
+            }
+            Command::Screenshot => self.take_screenshot(),
+            Command::ToggleSmartSizing => {
+                let next = !self.smart_sizing.get();
+                self.smart_sizing.set(next);
+                self.bar.set_smart_sizing(next);
+                self.dirty.set(true);
+                self.draw_if_ready();
+                self.bar.flash_message(if next {
+                    "Smart sizing on"
+                } else {
+                    "Smart sizing off"
+                });
+            }
+            Command::Reconnect => self.connect(),
             // SAFETY: plain call on this window.
             Command::Minimize => drop(unsafe { ShowWindow(self.window, SW_MINIMIZE) }),
             Command::Window => self.set_full_screen(false),
             Command::FullScreen => self.set_full_screen(true),
             Command::Close => self.finish(),
         }
+    }
+
+    fn take_screenshot(&self) {
+        let snapshot = self
+            .engine
+            .borrow()
+            .as_ref()
+            .and_then(|engine| engine.frames.snapshot());
+        let Some((width, height, pixels)) = snapshot else {
+            self.bar.flash_message("No frame to capture");
+            return;
+        };
+        let copied = screenshot::copy_to_clipboard(self.window, width, height, &pixels);
+        let saved = screenshot::save_to_pictures(&self.target.host, width, height, &pixels);
+        match (copied, saved) {
+            (Ok(()), Ok(path)) => {
+                tracing::info!(path = %path.display(), "Saved remote desktop screenshot");
+                self.bar.flash_message("Screenshot copied & saved");
+            }
+            (Ok(()), Err(error)) => {
+                tracing::warn!(%error, "Copied screenshot but could not save to Pictures");
+                self.bar.flash_message("Screenshot copied");
+            }
+            (Err(error), Ok(path)) => {
+                tracing::warn!(%error, path = %path.display(), "Saved screenshot but clipboard failed");
+                self.bar.flash_message("Screenshot saved");
+            }
+            (Err(error), Err(_)) => {
+                tracing::warn!(%error, "Screenshot capture failed");
+                self.bar.flash_message("Screenshot failed");
+            }
+        }
+    }
+
+    fn position_ime(&self, remote_x: i32, remote_y: i32, remote_height: u32) {
+        let (x, y) = self.view().to_window(
+            remote_x.clamp(0, i32::from(u16::MAX)) as u16,
+            remote_y
+                .saturating_add(remote_height as i32)
+                .clamp(0, i32::from(u16::MAX)) as u16,
+        );
+        // SAFETY: acquires and releases the IME context for `self.window`.
+        unsafe {
+            let himc = ImmGetContext(self.window);
+            if !himc.0.is_null() {
+                let form = COMPOSITIONFORM {
+                    dwStyle: CFS_POINT,
+                    ptCurrentPos: POINT { x, y },
+                    ..Default::default()
+                };
+                let _ = ImmSetCompositionWindow(himc, &form);
+                let _ = ImmReleaseContext(self.window, himc);
+            }
+        }
+    }
+
+    fn on_ime_composition(&self, lparam: LPARAM) -> bool {
+        if !self.accepts_input() || (lparam.0 as u32 & GCS_RESULTSTR.0) == 0 {
+            return false;
+        }
+        // SAFETY: reads the IME committed UTF-16 string and releases the context.
+        let committed = unsafe {
+            let himc = ImmGetContext(self.window);
+            if himc.0.is_null() {
+                return false;
+            }
+            let bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, None, 0);
+            let text = if bytes > 0 {
+                let mut units = vec![0u16; (bytes as usize) / 2];
+                let read = ImmGetCompositionStringW(
+                    himc,
+                    GCS_RESULTSTR,
+                    Some(units.as_mut_ptr().cast()),
+                    bytes as u32,
+                );
+                if read > 0 {
+                    units.truncate((read as usize) / 2);
+                    Some(String::from_utf16_lossy(&units))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let _ = ImmReleaseContext(self.window, himc);
+            text
+        };
+        let Some(text) = committed.filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let sent_via_rdpetxt = self.text_input_open.get()
+            && self.engine.borrow().as_ref().is_some_and(|engine| {
+                engine
+                    .input
+                    .try_send(RdpInputEvent::CommitText(text.clone()))
+                    .is_ok()
+            });
+        if !sent_via_rdpetxt {
+            for unit in text.encode_utf16() {
+                for event in unicode(unit) {
+                    self.send(event);
+                }
+            }
+        }
+        true
     }
 
     fn start_timer(&self, timer: usize, milliseconds: u32) {
@@ -1019,18 +1250,28 @@ impl Session {
 
     fn send_size(&self, retry: bool) {
         let display = self.wanted_display();
+        let want_multimon = self.full_screen.get() && self.options.settings.flag("use multimon");
+        let layout = if want_multimon {
+            monitors::display_control_layout(&self.selected_monitors())
+        } else {
+            None
+        };
+        let is_multimon = layout.is_some();
         if self.phase.get() != Phase::Connected
             || !self.options.settings.flag("dynamic resolution")
             || self.is_minimized()
-            || (!retry && display == self.display.get())
+            || (!retry && display == self.display.get() && is_multimon == self.sent_multimon.get())
         {
             return;
         }
-        let event = RdpInputEvent::Resize {
-            width: display.width,
-            height: display.height,
-            scale_factor: display.scale,
-            physical_size: None,
+        let event = match layout {
+            Some(layout) => RdpInputEvent::MonitorLayout(layout),
+            None => RdpInputEvent::Resize {
+                width: display.width,
+                height: display.height,
+                scale_factor: display.scale,
+                physical_size: None,
+            },
         };
         let sent = self
             .engine
@@ -1040,8 +1281,9 @@ impl Session {
         match sent {
             true => {
                 let requested = display;
-                tracing::info!(?requested, retry, "Requested session size");
+                tracing::info!(?requested, is_multimon, retry, "Requested session size");
                 self.display.set(display);
+                self.sent_multimon.set(is_multimon);
             }
             false => self.start_timer(TIMER_RESIZE, RESIZE_DELAY_MS),
         }
@@ -1102,6 +1344,14 @@ impl Session {
         keys.into_iter()
             .chain(buttons)
             .for_each(|event| self.send(event));
+        let pointer_cancels = self.pointer_tracker.borrow_mut().cancel_all();
+        if !pointer_cancels.is_empty()
+            && let Some(engine) = &*self.engine.borrow()
+        {
+            for event in pointer_cancels {
+                let _ = engine.input.try_send(event);
+            }
+        }
         // SAFETY: plain calls; only this window's own capture is released.
         unsafe {
             if GetCapture() == self.window {
@@ -1319,6 +1569,18 @@ impl Session {
             WM_SYSCOMMAND if wparam.0 == MENU_FULL_SCREEN => {
                 self.set_full_screen(!self.full_screen.get());
             }
+            WM_SYSCOMMAND if wparam.0 == MENU_CTRL_ALT_DEL => {
+                self.on_bar(Command::SendCtrlAltDel);
+            }
+            WM_SYSCOMMAND if wparam.0 == MENU_SCREENSHOT => {
+                self.on_bar(Command::Screenshot);
+            }
+            WM_SYSCOMMAND if wparam.0 == MENU_SMART_SIZING => {
+                self.on_bar(Command::ToggleSmartSizing);
+            }
+            WM_SYSCOMMAND if wparam.0 == MENU_RECONNECT => {
+                self.on_bar(Command::Reconnect);
+            }
             WM_SETFOCUS => {
                 self.synchronize_toggles();
                 self.update_hook();
@@ -1343,6 +1605,28 @@ impl Session {
             }
             WM_MOUSEWHEEL => self.on_wheel(wparam, false),
             WM_MOUSEHWHEEL => self.on_wheel(wparam, true),
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED => {
+                if self.phase.get() != Phase::Connected {
+                    return None;
+                }
+                let event = pointer::translate_pointer_message(
+                    self.window,
+                    message,
+                    wparam,
+                    self.rdpei_state.get(),
+                    self.view(),
+                    &mut self.pointer_tracker.borrow_mut(),
+                )?;
+                if let Some(engine) = &*self.engine.borrow() {
+                    let _ = engine.input.try_send(event);
+                }
+            }
+            WM_IME_COMPOSITION => {
+                if self.on_ime_composition(lparam) {
+                    return Some(LRESULT(0));
+                }
+                return None;
+            }
             WM_CHAR => {
                 if self.accepts_input() {
                     unicode(wparam.0 as u16)

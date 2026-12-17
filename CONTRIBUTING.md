@@ -18,6 +18,18 @@ The build uses LLVM MinGW, CMake and the local [shader compiler](tools/fxc). Run
 
 Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) for the current user at its default location, then run `mise run installer`. The versioned setup executable appears in `target\installer`. Keep the existing AppId in [rdp-rust.iss](installer/rdp-rust.iss) so upgrades find the installed application.
 
+### Side-by-side local dev build
+
+To install and test local changes alongside a production install without touching production settings, credentials, logs or auto-updates:
+
+```powershell
+mise run dev             # Run debug build directly as "RDP Rust Dev"
+mise run build-dev       # Build optimized target\dev\rdp-rust-dev.exe
+mise run installer-dev   # Build target\installer\rdp-rust-<version>-dev-setup.exe
+```
+
+Dev builds use a separate Inno Setup `AppId`, install to `%LOCALAPPDATA%\Programs\RDP Rust Dev\rdp-rust-dev.exe`, store data in `%APPDATA%\rdp-rust-dev` and `%LOCALAPPDATA%\rdp-rust-dev`, use the `rdp-rust-dev/*` Windows Credential Manager namespace, show a **DEV** badge in the title bar, and disable in-app GitHub auto-updates.
+
 ## Checks
 
 ```powershell

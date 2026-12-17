@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync,verify } from 'node:crypto'
-import {resolve,seal} from './release.mjs'
+import {STABLE_ALIAS_ASSET,releaseFiles,resolve,seal} from './release.mjs'
+import {renderWingetManifests} from './winget.mjs'
 
 const nightly={prerelease:true,tag_name:'v0.1.2-nightly.20261215.2',published_at:'2026-12-15T14:00:00Z'}
 const input={channel:'nightly',run:'10',scheduled:true,base:'0.1.1',head:'a'.repeat(40),commit:()=> 'b'.repeat(40),now:Date.parse('2026-12-15T20:00:00Z'),releases:[nightly]}
@@ -30,4 +31,15 @@ test('signed envelope binds package bytes, track, version and notes',()=>{
   assert(!verify(null,json,pair.publicKey,signature))
   assert.throws(()=>seal({...opts,publicKey:Buffer.alloc(32)}))
   assert.throws(()=>seal({...opts,channel:'nightly'}))
+})
+test('stable releases include the versionless setup alias',()=>{
+  assert(releaseFiles('0.1.2','stable').includes(STABLE_ALIAS_ASSET))
+  assert(!releaseFiles('0.1.2-nightly.20261215.2','nightly').includes(STABLE_ALIAS_ASSET))
+})
+test('winget generator produces valid multi-file manifests',()=>{
+  const out = renderWingetManifests({version:'0.1.2',sha256:'ab'.repeat(32)})
+  assert(out['dolimight.RDPRust.yaml'].includes('PackageVersion: 0.1.2'))
+  assert(out['dolimight.RDPRust.installer.yaml'].includes('InstallerSha256: ' + 'AB'.repeat(32)))
+  assert(out['dolimight.RDPRust.locale.en-US.yaml'].includes('PackageName: RDP Rust'))
+  assert.throws(()=>renderWingetManifests({version:'0.1.2-nightly.1',sha256:'ab'.repeat(32)}))
 })

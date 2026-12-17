@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use ironrdp_cfg::{AudioMode, DriveRedirection};
+use ironrdp_client::camera::CameraConfig;
 use ironrdp_client::config::{
-    AudioQualityMode, ClipboardType, Config, ConfigBuilder, Destination, TransportKind,
+    AudioQualityMode, ClipboardType, Config, ConfigBuilder, Destination, RemoteGuardMode,
+    TransportKind, VmConnectMode,
 };
 use ironrdp_client::output_channel::output_channel;
 use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent};
@@ -17,6 +19,7 @@ use ironrdp_cliprdr::backend::{ClipboardMessage, ClipboardMessageProxy};
 use ironrdp_cliprdr_native::WinClipboard;
 use ironrdp_connector::{ConnectorError, ConnectorErrorKind};
 use ironrdp_mstsgu::GwErrorKind;
+use ironrdp_pdu::gcc::ClientMonitorData;
 use ironrdp_pdu::gcc::ConnectionType;
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp_pdu::rdp::client_info::PerformanceFlags;
@@ -70,6 +73,8 @@ pub struct Start<'a> {
     /// The gateway to go through and the login for it.
     pub gateway: Option<(&'a Address, &'a Login)>,
     pub display: Display,
+    /// Optional multi-monitor topology when spanning multiple displays in full screen.
+    pub monitors: Option<ClientMonitorData>,
     /// Keep nothing on this computer.
     pub public: bool,
     pub certificate_check: CertificateCheck,
@@ -303,9 +308,18 @@ fn config(start: &Start<'_>) -> anyhow::Result<Config> {
         .with_certificate_validation(ironrdp_tls::CertificateValidation::Strict)
         .with_certificate_validation_callback(Arc::clone(&start.certificate_check))
         .with_credssp(settings.flag("enablecredsspsupport"))
-        .with_restricted_admin(settings.flag("restricted admin"))
+        .with_autologon(
+            !start.server.password.is_empty()
+                && !settings.flag("restricted admin")
+                && !settings.flag("remote guard"),
+        )
+        .with_restricted_admin(settings.flag("restricted admin") && !settings.flag("remote guard"))
         .with_administrative_session(settings.flag("administrative session"))
         .with_use_redirection_server_name(settings.flag("use redirection server name"))
+        .with_udp_transport(settings.flag("use udp transport"))
+        .with_graphics_pipeline(settings.flag("use graphics pipeline"))
+        .with_text_input(settings.flag("enable text input"))
+        .with_max_touch_contacts(ironrdp_client::rdp::RDPEI_MAX_TOUCH_CONTACTS)
         .with_desktop_width(start.display.width)
         .with_desktop_height(start.display.height)
         .with_desktop_scale_factor(start.display.scale)
@@ -350,6 +364,29 @@ fn config(start: &Start<'_>) -> anyhow::Result<Config> {
         .with_smartcard(smart_cards)
         .with_webauthn(settings.flag("redirectwebauthn"))
         .with_webauthn_parent_hwnd(start.window.0 as isize);
+    if !settings.flag("use h264") {
+        builder = builder.with_h264_decoder(None);
+    }
+    if settings.flag("remote guard") {
+        builder = builder.with_remote_guard_mode(RemoteGuardMode::Negotiate);
+    }
+    if let Some(vm_id) = settings.vmconnect_id() {
+        let mode = if settings.flag("vmconnect basic") {
+            VmConnectMode::Basic
+        } else {
+            VmConnectMode::Enhanced
+        };
+        builder = builder.with_vmconnect_mode(vm_id, mode);
+    }
+    let camera_spec = settings.cameras_to_redirect();
+    if !camera_spec.is_empty() {
+        let mut cameras = CameraConfig::default();
+        cameras.apply_rdp_value(camera_spec);
+        builder = builder.with_cameras(cameras);
+    }
+    if let Some(layout) = start.monitors.clone() {
+        builder = builder.with_monitor_layout(layout);
+    }
     if !start.server.domain.is_empty() {
         builder = builder.with_domain(&start.server.domain);
     }

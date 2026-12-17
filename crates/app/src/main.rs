@@ -4,17 +4,23 @@ mod bar;
 mod credentials;
 mod cursor;
 mod dialog;
+mod drives;
 mod engine;
 mod input;
 mod launcher;
+mod monitors;
 mod motion;
 mod network;
 mod paint;
 mod panel;
 mod place;
+mod pointer;
+mod profiles;
 mod render;
+mod screenshot;
 mod session;
 mod streams;
+mod theme;
 mod titlebar;
 mod updates;
 mod view;
@@ -49,7 +55,11 @@ fn main() {
     };
     if let Err(error) = run(&cli) {
         tracing::error!("{error:#}");
-        dialog::show_error(None, "RDP Rust cannot continue.", &dialog::explain(&error));
+        dialog::show_error(
+            None,
+            &format!("{} cannot continue.", win::APP_NAME),
+            &dialog::explain(&error),
+        );
     }
 }
 
@@ -171,7 +181,7 @@ fn start_log() {
             "rdp_performance",
             configured.unwrap_or(tracing::Level::INFO),
         );
-    let path = win::local_directory().join("rdp-rust.log");
+    let path = win::local_directory().join(win::LOG_FILE_NAME);
     if std::fs::metadata(&path).is_ok_and(|file| file.len() > 1 << 20) {
         let _ = std::fs::remove_file(&path);
     }

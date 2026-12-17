@@ -13,7 +13,7 @@ static SESSION: OnceLock<File> = OnceLock::new();
 
 pub fn installed() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-        .join("Programs/RDP Rust/rdp-rust.exe")
+        .join(crate::win::INSTALL_EXE_REL)
 }
 
 pub fn lock(name: &str) -> Result<File> {

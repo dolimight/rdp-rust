@@ -2,6 +2,7 @@ import { useState } from "react"
 import { ArrowRight } from "lucide-react"
 import { buttonVariants } from "@/components/ui/button"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { RELEASES_URL, useLatestRelease } from "@/lib/release"
 import { cn } from "@/lib/utils"
 
 type Channel = "stable" | "nightly"
@@ -14,7 +15,7 @@ const CHANNELS: Record<
     title: "Simple per-user Windows installer",
     description:
       "Installs for your account, adds RDP Rust to Open With for .rdp files, and checks GitHub Releases automatically",
-    cta: "Download Stable v0.1.2",
+    cta: "Download Stable",
   },
   nightly: {
     title: "Early builds with the latest fixes",
@@ -26,7 +27,18 @@ const CHANNELS: Record<
 
 export function ReleaseSection() {
   const [channel, setChannel] = useState<Channel>("stable")
+  const latestRelease = useLatestRelease()
   const info = CHANNELS[channel]
+  const isStable = channel === "stable"
+  const ctaHref = isStable ? latestRelease.downloadUrl : RELEASES_URL
+  const isDirectDownload = isStable && latestRelease.isDirectDownload
+  const stableLabel = latestRelease.version
+    ? `Stable ${latestRelease.version}`
+    : "Stable"
+  const ctaLabel =
+    isStable && latestRelease.version
+      ? `Download Stable ${latestRelease.version}`
+      : info.cta
 
   return (
     <section id="updates" className="py-16 sm:py-20">
@@ -59,7 +71,7 @@ export function ReleaseSection() {
                   value="stable"
                   className="px-3 font-mono text-xs data-active:bg-foreground data-active:text-background"
                 >
-                  Stable v0.1.2
+                  {stableLabel}
                 </TabsTrigger>
                 <TabsTrigger
                   value="nightly"
@@ -77,15 +89,15 @@ export function ReleaseSection() {
           </div>
 
           <a
-            href="https://github.com/dolimight/rdp-rust/releases"
-            target="_blank"
-            rel="noopener noreferrer"
+            href={ctaHref}
+            target={isDirectDownload ? undefined : "_blank"}
+            rel={isDirectDownload ? undefined : "noopener noreferrer"}
             className={cn(
               buttonVariants({ size: "lg" }),
               "shrink-0 bg-gradient-to-b from-[#ff8f3f] to-[#ff621b] px-5 font-bold text-[#07080b] hover:brightness-110"
             )}
           >
-            {info.cta}
+            {ctaLabel}
             <ArrowRight className="size-4" />
           </a>
         </div>

@@ -47,7 +47,7 @@ impl Preferences {
 }
 
 pub fn register(session: bool) -> Result<Option<File>> {
-    if std::env::current_exe()? != install::installed() {
+    if crate::win::IS_DEV || std::env::current_exe()? != install::installed() {
         return Ok(None);
     }
     if !session {
@@ -87,7 +87,11 @@ impl Updates {
         let mut s = Self {
             visible: false,
             prefs: Preferences::default(),
-            status: "Updates are available in the installed app’s first launcher".into(),
+            status: if crate::win::IS_DEV {
+                "In-app updates are disabled in local dev builds".into()
+            } else {
+                "Updates are available in the installed app’s first launcher".into()
+            },
             notes: String::new(),
             ready: false,
             available: None,

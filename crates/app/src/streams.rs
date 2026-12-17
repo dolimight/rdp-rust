@@ -112,6 +112,15 @@ impl Frames {
         }
         Ok(())
     }
+
+    /// Returns a copy of the latest remote desktop pixels `(width, height, pixels)`.
+    pub fn snapshot(&self) -> Option<(u16, u16, Vec<u32>)> {
+        let canvas = self.canvas.lock().unwrap();
+        if canvas.size.0 == 0 || canvas.size.1 == 0 || canvas.pixels.is_empty() {
+            return None;
+        }
+        Some((canvas.size.0, canvas.size.1, canvas.pixels.clone()))
+    }
 }
 
 #[cfg(test)]

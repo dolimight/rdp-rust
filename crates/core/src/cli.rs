@@ -29,11 +29,15 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("/v:<computer[:port]>", "Computer to connect to"),
     ("/g:<gateway>", "RD Gateway to use, always"),
     ("/f", "Full screen"),
+    ("/multimon", "Use all monitors in full screen"),
+    ("/span", "Span the desktop across monitors"),
     ("/w:<width> /h:<height>", "Size of the window"),
     ("/admin", "Administrative session"),
     ("/prompt", "Always ask for the password"),
     ("/public", "Save no passwords or pictures"),
     ("/restrictedAdmin", "Keep the password on this PC"),
+    ("/remoteGuard", "Use Remote Credential Guard"),
+    ("/vmconnect:<vm-id>", "Connect to a Hyper-V VM console"),
     ("/edit", "Open the file for editing"),
 ];
 
@@ -81,9 +85,19 @@ impl Cli {
                     set("screen mode id", Override::Int(1));
                 }
                 "f" => set("screen mode id", Override::Int(2)),
+                "multimon" => {
+                    set("use multimon", Override::Int(1));
+                    set("screen mode id", Override::Int(2));
+                }
+                "span" => {
+                    set("span monitors", Override::Int(1));
+                    set("screen mode id", Override::Int(2));
+                }
                 "admin" | "console" => set("administrative session", Override::Int(1)),
                 "prompt" => set("prompt for credentials", Override::Int(1)),
                 "restrictedadmin" => set("restricted admin", Override::Int(1)),
+                "remoteguard" => set("remote guard", Override::Int(1)),
+                "vmconnect" => set("vmconnect", Override::Text(needed()?.into())),
                 "public" => cli.public = true,
                 "edit" => cli.edit = true,
                 "?" | "help" => cli.help = true,
@@ -139,6 +153,19 @@ mod tests {
         );
         assert_eq!(settings.int("screen mode id"), 1);
         assert!(settings.flag("administrative session"));
+    }
+
+    #[test]
+    fn multimon_remote_guard_and_vmconnect_switches() {
+        let cli = parse("/v:hv /multimon /remoteGuard /vmconnect:abc-123").unwrap();
+        assert!(cli.connects());
+        let mut settings = Settings::default();
+        cli.apply(&mut settings);
+        assert!(settings.flag("use multimon"));
+        assert_eq!(settings.int("screen mode id"), 2);
+        assert!(settings.flag("remote guard"));
+        assert_eq!(settings.vmconnect_id(), Some("abc-123"));
+        assert_eq!(settings.target().unwrap().to_string(), "hv:2179");
     }
 
     #[test]

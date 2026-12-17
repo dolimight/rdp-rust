@@ -4,7 +4,7 @@ members = ["crates/core", "crates/app"]
 exclude = ["vendor/ironrdp-client", "vendor/ironrdp-mstsgu", "benches/decode-path", "tools/fxc", "tools/test-server"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.2.0"
 license = "Apache-2.0"
 edition = "2024"
 publish = false

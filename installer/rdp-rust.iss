@@ -1,14 +1,32 @@
 ; The installer for one user. It needs no administrator rights.
-; Build it with `mise run installer`, which builds the program first.
+; Build production with `mise run installer`, or side-by-side dev with `mise run installer-dev` (`/DDevBuild=1`).
 
-#define Name "RDP Rust"
-#define Program "rdp-rust.exe"
-#define Built "..\target\release\" + Program
+#ifdef DevBuild
+  #define Name "RDP Rust Dev"
+  #define Program "rdp-rust-dev.exe"
+  #define Built "..\target\dev\" + Program
+  #define CopyrightFile "..\target\dev\COPYRIGHT-library.html"
+  #define AppIdValue "{{7E4B2F91-9A3C-4E1D-B820-6D5F4A8E2C17}"
+  #define ProgId "RDPRustDev.Connection"
+  #define SetupIcon "..\assets\rdp-rust-dev.ico"
+  #define WizardPanel "wizard-dev.png"
+  #define WizardSmall "..\assets\rdp-rust-dev.png"
+#else
+  #define Name "RDP Rust"
+  #define Program "rdp-rust.exe"
+  #define Built "..\target\release\" + Program
+  #define CopyrightFile "..\target\release\COPYRIGHT-library.html"
+  #define AppIdValue "{{3C0E6C0B-6C0F-4D0B-9B6E-52B7A6C1D94E}"
+  #define ProgId "RDPRust.Connection"
+  #define SetupIcon "..\assets\rdp-rust.ico"
+  #define WizardPanel "wizard.png"
+  #define WizardSmall "..\assets\rdp-rust.png"
+#endif
 #define Version GetStringFileInfo(Built, "ProductVersion")
 
 [Setup]
-; Never change this: it is how a new version finds the installed one.
-AppId={{3C0E6C0B-6C0F-4D0B-9B6E-52B7A6C1D94E}
+; Never change the production AppId: it is how a new version finds the installed one.
+AppId={#AppIdValue}
 AppName={#Name}
 AppVersion={#Version}
 AppVerName={#Name} {#Version}
@@ -29,12 +47,12 @@ MinVersion=10.0.17763
 ChangesAssociations=yes
 UninstallDisplayIcon={app}\{#Program}
 UninstallDisplayName={#Name}
-SetupIconFile=..\assets\rdp-rust.ico
+SetupIconFile={#SetupIcon}
 WizardStyle=modern dynamic
-WizardImageFile=wizard.png
-WizardSmallImageFile=..\assets\rdp-rust.png
-WizardImageFileDynamicDark=wizard.png
-WizardSmallImageFileDynamicDark=..\assets\rdp-rust.png
+WizardImageFile={#WizardPanel}
+WizardSmallImageFile={#WizardSmall}
+WizardImageFileDynamicDark={#WizardPanel}
+WizardSmallImageFileDynamicDark={#WizardSmall}
 OutputDir=..\target\installer
 OutputBaseFilename=rdp-rust-{#Version}-setup
 Compression=lzma2/max
@@ -48,7 +66,7 @@ Source: "{#Built}"; DestDir: "{app}"; Flags: ignoreversion
 
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\COPYRIGHT-library.html"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CopyrightFile}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\PRIVACY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\README.md"; DestDir: "{app}\vendor"; Flags: ignoreversion
 
@@ -59,7 +77,7 @@ Name: "{autodesktop}\{#Name}"; Filename: "{app}\{#Program}"; Tasks: desktop
 [Registry]
 ; Offers the program for .rdp files. Windows lets only the user choose the default.
 #define Classes "Software\Classes"
-#define Type "RDPRust.Connection"
+#define Type ProgId
 Root: HKA; Subkey: "{#Classes}\{#Type}"; ValueType: string; ValueData: "Remote Desktop connection"; Flags: uninsdeletekey
 Root: HKA; Subkey: "{#Classes}\{#Type}\DefaultIcon"; ValueType: string; ValueData: "{app}\{#Program},0"
 Root: HKA; Subkey: "{#Classes}\{#Type}\shell\open\command"; ValueType: string; ValueData: """{app}\{#Program}"" ""%1"""

@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetClientRect, HWND_TOP, IDC_ARROW, KillTimer, LoadCursorW,
     MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageW, SetTimer, SetWindowPos,
     ShowWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_TIMER, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WM_TIMER, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 use windows::core::w;
 
@@ -32,6 +32,10 @@ use crate::win::{Class, attach, attached, create_window, detach, scale};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Command {
+    SendCtrlAltDel,
+    Screenshot,
+    ToggleSmartSizing,
+    Reconnect,
     Minimize,
     FullScreen,
     Window,
@@ -40,9 +44,18 @@ pub enum Command {
 
 impl Command {
     pub fn from_index(index: usize) -> Option<Self> {
-        [Self::Minimize, Self::FullScreen, Self::Window, Self::Close]
-            .into_iter()
-            .find(|command| *command as usize == index)
+        [
+            Self::SendCtrlAltDel,
+            Self::Screenshot,
+            Self::ToggleSmartSizing,
+            Self::Reconnect,
+            Self::Minimize,
+            Self::FullScreen,
+            Self::Window,
+            Self::Close,
+        ]
+        .into_iter()
+        .find(|command| *command as usize == index)
     }
 }
 
@@ -64,7 +77,11 @@ impl Item {
 }
 
 // Keep the same actions in the popup and the full bar.
-const ACTIONS: [Item; 4] = [
+const ACTIONS: [Item; 8] = [
+    Item::Command(Command::SendCtrlAltDel),
+    Item::Command(Command::Screenshot),
+    Item::Command(Command::ToggleSmartSizing),
+    Item::Command(Command::Reconnect),
     Item::Pin,
     Item::Command(Command::Minimize),
     Item::Command(Command::Window),
@@ -86,7 +103,14 @@ const FAINT: u8 = 150;
 
 const TIMER_MOTION: usize = 2;
 const TIMER_HIDE: usize = 1;
+const TIMER_TOOLTIP: usize = 3;
 const LINGER_MS: u32 = 600;
+const TOOLTIP_DELAY_MS: u32 = 280;
+const TOOLTIP_TEXT_SIZE: f32 = 12.0;
+const TOOLTIP_PAD_X: f32 = 10.0;
+const TOOLTIP_HEIGHT: f32 = 28.0;
+const TOOLTIP_RADIUS: f32 = 6.0;
+const TOOLTIP_GAP: i32 = 6;
 /// Long enough to notice the bar when a session fills the screen.
 const FIRST_LINGER_MS: u32 = 3000;
 
@@ -170,8 +194,66 @@ fn arrange(
     }
 }
 
+fn tooltip_text(item: Item, place: Place, open: bool, smart_sizing: bool) -> Option<&'static str> {
+    match item {
+        Item::Logo => Some(if place.small && !open {
+            "Expand toolbar (drag to move)"
+        } else {
+            "Collapse toolbar (drag to move)"
+        }),
+        Item::Title => None,
+        Item::Network | Item::Rates => Some(if place.network {
+            "Hide connection stats"
+        } else {
+            "Show connection stats"
+        }),
+        Item::Pin => Some(if place.pinned {
+            "Unpin toolbar"
+        } else {
+            "Pin toolbar"
+        }),
+        Item::Command(Command::SendCtrlAltDel) => Some("Send Ctrl+Alt+Del (Ctrl+Alt+End)"),
+        Item::Command(Command::Screenshot) => Some("Copy & save screenshot"),
+        Item::Command(Command::ToggleSmartSizing) => Some(if smart_sizing {
+            "Smart sizing: on"
+        } else {
+            "Smart sizing: off"
+        }),
+        Item::Command(Command::Reconnect) => Some("Reconnect"),
+        Item::Command(Command::Minimize) => Some("Minimize"),
+        Item::Command(Command::Window) => Some("Exit full screen (Ctrl+Alt+Break)"),
+        Item::Command(Command::FullScreen) => Some("Full screen (Ctrl+Alt+Break)"),
+        Item::Command(Command::Close) => Some("Disconnect"),
+    }
+}
+
+fn place_tooltip(
+    edge: Edge,
+    anchor_origin: (i32, i32),
+    anchor_size: (i32, i32),
+    item_rect: RECT,
+    tip_size: (i32, i32),
+    gap: i32,
+    margin: i32,
+) -> (i32, i32) {
+    let min_x = anchor_origin.0 + margin;
+    let max_x = (anchor_origin.0 + anchor_size.0 - margin - tip_size.0).max(min_x);
+    let min_y = anchor_origin.1 + margin;
+    let max_y = (anchor_origin.1 + anchor_size.1 - margin - tip_size.1).max(min_y);
+    let center_x = (item_rect.left + item_rect.right - tip_size.0) / 2;
+    let center_y = (item_rect.top + item_rect.bottom - tip_size.1) / 2;
+    let (x, y) = match edge {
+        Edge::Top => (center_x, item_rect.bottom + gap),
+        Edge::Bottom => (center_x, item_rect.top - gap - tip_size.1),
+        Edge::Left => (item_rect.right + gap, center_y),
+        Edge::Right => (item_rect.left - gap - tip_size.0, center_y),
+    };
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
 pub struct Bar {
     window: HWND,
+    tip_window: HWND,
     parent: HWND,
     /// Sent to the parent with a [`Command`] when a button is clicked.
     message: u32,
@@ -181,6 +263,10 @@ pub struct Bar {
     file: PathBuf,
     place: Cell<Place>,
     network: Cell<crate::network::Sample>,
+    smart_sizing: Cell<bool>,
+    /// Sub-rectangle of the parent client area to anchor the bar to (e.g. primary monitor in multimon).
+    anchor_rect: Cell<Option<RECT>>,
+    flash: RefCell<Option<(Instant, String)>>,
     /// The session fills the screen.
     active: Cell<bool>,
     visible: Cell<bool>,
@@ -189,6 +275,7 @@ pub struct Bar {
     /// The small button shows the whole bar for a moment.
     open: Cell<bool>,
     hovered: Cell<Option<Item>>,
+    tip_visible: Cell<bool>,
     hit_areas: RefCell<Vec<(Item, Area)>>,
     pressed: Cell<Option<Press>>,
     tracking: Cell<bool>,
@@ -216,9 +303,21 @@ impl Bar {
             ex_style: WS_EX_LAYERED,
             parent: Some(parent),
         })?;
+        let tip_window = create_window(Class {
+            name: w!("rdp-rust.bar.tip"),
+            procedure: tip_procedure,
+            icon: Default::default(),
+            cursor,
+            background: HBRUSH::default(),
+            title: "",
+            style: WS_CHILD | WS_CLIPSIBLINGS,
+            ex_style: WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            parent: Some(parent),
+        })?;
         let file = crate::win::data_directory().join("connection_bar");
         let bar = Box::new(Self {
             window,
+            tip_window,
             parent,
             message,
             title_width: painter
@@ -228,6 +327,9 @@ impl Bar {
             painter,
             title: title.to_owned(),
             network: Cell::default(),
+            smart_sizing: Cell::new(false),
+            anchor_rect: Cell::new(None),
+            flash: RefCell::default(),
             place: Cell::new(Place::load(&file, pinned)),
             file,
             active: Cell::new(false),
@@ -236,6 +338,7 @@ impl Bar {
             highlight: Cell::default(),
             open: Cell::new(false),
             hovered: Cell::new(None),
+            tip_visible: Cell::new(false),
             hit_areas: RefCell::default(),
             pressed: Cell::new(None),
             tracking: Cell::new(false),
@@ -264,12 +367,38 @@ impl Bar {
 
     /// Brings a hidden bar back when the pointer is pushed against its side.
     pub fn on_pointer(&self, point: (i32, i32)) {
+        let (offset, size) = self.anchor_area();
+        let rel = (point.0 - offset.0, point.1 - offset.1);
         if self.active.get()
             && !self.visible.get()
-            && self.place.get().edge.touches(point, self.area())
+            && (0..size.0).contains(&rel.0)
+            && (0..size.1).contains(&rel.1)
+            && self.place.get().edge.touches(rel, size)
         {
             self.show();
             self.hide_after(LINGER_MS);
+        }
+    }
+
+    pub fn set_smart_sizing(&self, enabled: bool) {
+        if self.smart_sizing.replace(enabled) != enabled && self.visible.get() {
+            self.update();
+        }
+    }
+
+    pub fn set_anchor_rect(&self, rect: Option<RECT>) {
+        self.anchor_rect.set(rect);
+        if self.visible.get() {
+            self.update();
+        }
+    }
+
+    pub fn flash_message(&self, message: &str) {
+        self.flash
+            .replace(Some((Instant::now(), message.to_owned())));
+        if self.active.get() {
+            self.show();
+            self.hide_after(2000);
         }
     }
 
@@ -312,9 +441,100 @@ impl Bar {
 
     fn hide(&self) {
         self.hovered.set(None);
+        self.hide_tooltip();
         if self.visible.replace(false) {
             // SAFETY: the window lives as long as `self`.
             let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
+        }
+    }
+
+    fn hide_tooltip(&self) {
+        // SAFETY: stopping an inactive timer is harmless.
+        let _ = unsafe { KillTimer(Some(self.window), TIMER_TOOLTIP) };
+        if self.tip_visible.replace(false) {
+            // SAFETY: the tooltip window lives as long as `self`.
+            let _ = unsafe { ShowWindow(self.tip_window, SW_HIDE) };
+        }
+    }
+
+    fn show_tooltip(&self) {
+        // SAFETY: stop the one-shot hover timer.
+        let _ = unsafe { KillTimer(Some(self.window), TIMER_TOOLTIP) };
+        if !self.visible.get() || self.pressed.get().is_some() {
+            return self.hide_tooltip();
+        }
+        let Some(item) = self.hovered.get() else {
+            return self.hide_tooltip();
+        };
+        let place = self.place.get();
+        let Some(text) = tooltip_text(item, place, self.open.get(), self.smart_sizing.get()) else {
+            return self.hide_tooltip();
+        };
+        let Some(item_area) = self
+            .hit_areas
+            .borrow()
+            .iter()
+            .find(|(candidate, _)| *candidate == item)
+            .map(|(_, area)| *area)
+        else {
+            return self.hide_tooltip();
+        };
+        let dpi = self.dpi();
+        let k = dpi as f32 / 96.0;
+        let (text_w, _) = self
+            .painter
+            .measure(text, TOOLTIP_TEXT_SIZE, f32::MAX, Align::Line);
+        let logical_w = text_w + 2.0 * TOOLTIP_PAD_X;
+        let logical_h = TOOLTIP_HEIGHT;
+        let tip_size = ((logical_w * k).ceil() as i32, (logical_h * k).ceil() as i32);
+        let (left_px, top_px) = self.in_parent(
+            (item_area.left * k).round() as i32,
+            (item_area.top * k).round() as i32,
+        );
+        let item_rect = RECT {
+            left: left_px,
+            top: top_px,
+            right: left_px + (item_area.width * k).round() as i32,
+            bottom: top_px + (item_area.height * k).round() as i32,
+        };
+        let (anchor_origin, anchor_size) = self.anchor_area();
+        let (x, y) = place_tooltip(
+            place.edge,
+            anchor_origin,
+            anchor_size,
+            item_rect,
+            tip_size,
+            scale(TOOLTIP_GAP, dpi),
+            scale(MARGIN, dpi),
+        );
+        let theme = Theme::current();
+        let picture = self.painter.draw(tip_size, dpi, |graphics| {
+            let box_area = Area::new(0.0, 0.0, logical_w, logical_h);
+            graphics.fill(box_area, TOOLTIP_RADIUS, theme.background);
+            graphics.outline(box_area, TOOLTIP_RADIUS, theme.border);
+            graphics.text(
+                text,
+                box_area,
+                TOOLTIP_TEXT_SIZE,
+                theme.foreground,
+                Align::Center,
+            );
+        });
+        if let Ok(picture) = picture {
+            // SAFETY: the tooltip window lives as long as `self`.
+            unsafe {
+                let _ = SetWindowPos(
+                    self.tip_window,
+                    Some(HWND_TOP),
+                    x,
+                    y,
+                    tip_size.0,
+                    tip_size.1,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            picture.show_in(self.tip_window, u8::MAX);
+            self.tip_visible.set(true);
         }
     }
 
@@ -357,12 +577,22 @@ impl Bar {
         unsafe { GetDpiForWindow(self.window) }
     }
 
-    /// The size of the parent.
-    fn area(&self) -> (i32, i32) {
+    /// The `(origin, size)` of the region the bar anchors inside (full client area, or primary
+    /// monitor sub-rect in multi-monitor full screen).
+    fn anchor_area(&self) -> ((i32, i32), (i32, i32)) {
+        if let Some(rect) = self.anchor_rect.get() {
+            let w = (rect.right - rect.left).max(1);
+            let h = (rect.bottom - rect.top).max(1);
+            return ((rect.left, rect.top), (w, h));
+        }
         let mut area = RECT::default();
         // SAFETY: plain query.
         let _ = unsafe { GetClientRect(self.parent, &mut area) };
-        (area.right, area.bottom)
+        ((0, 0), (area.right, area.bottom))
+    }
+
+    fn area(&self) -> (i32, i32) {
+        self.anchor_area().1
     }
 
     /// The size and the parts of the bar when it is at `edge`.
@@ -434,14 +664,17 @@ impl Bar {
     fn surfaces(&self) -> (Layout, Vec<(Item, Area)>) {
         let place = self.place.get();
         let mut parts = self.parts(place.edge).1;
-        let layout = arrange(
+        let (anchor_origin, anchor_size) = self.anchor_area();
+        let mut layout = arrange(
             place,
-            self.area(),
+            anchor_size,
             self.size_at(place.edge),
             self.dpi(),
             place.small && self.open.get(),
             motion::progress(self.reveal.get(), 170),
         );
+        layout.origin.0 += anchor_origin.0;
+        layout.origin.1 += anchor_origin.1;
         if let Some(icon) = layout.icon {
             for (_, area) in &mut parts {
                 // Keep Close at the far end when the popup grows upward.
@@ -497,6 +730,9 @@ impl Bar {
                         theme.foreground
                     }
                     (Item::Pin, _) if place.pinned => theme.foreground,
+                    (Item::Command(Command::ToggleSmartSizing), _) if self.smart_sizing.get() => {
+                        theme.foreground
+                    }
                     _ => theme.muted,
                 };
                 let glyph = match item {
@@ -515,7 +751,11 @@ impl Bar {
                             width: area.width - 8.0,
                             ..area
                         };
-                        graphics.text(&self.title, text, TITLE_SIZE, theme.foreground, Align::Line);
+                        let flash = self.flash.borrow().as_ref().and_then(|(when, msg)| {
+                            (when.elapsed().as_secs() < 2).then(|| msg.clone())
+                        });
+                        let label = flash.as_deref().unwrap_or(&self.title);
+                        graphics.text(label, text, TITLE_SIZE, theme.foreground, Align::Line);
                         continue;
                     }
                     Item::Network => {
@@ -588,6 +828,10 @@ impl Bar {
                     }
                     Item::Pin if place.pinned => Glyph::Unpin,
                     Item::Pin => Glyph::Pin,
+                    Item::Command(Command::SendCtrlAltDel) => Glyph::Keyboard,
+                    Item::Command(Command::Screenshot) => Glyph::Camera,
+                    Item::Command(Command::ToggleSmartSizing) => Glyph::SmartSizing,
+                    Item::Command(Command::Reconnect) => Glyph::Refresh,
                     Item::Command(Command::Minimize) => Glyph::Minimize,
                     Item::Command(Command::Window) => Glyph::Restore,
                     Item::Command(Command::FullScreen) => Glyph::FullScreen,
@@ -678,9 +922,11 @@ impl Bar {
         self.pressed.set(Some(press));
         let mut place = self.place.get();
         let (margin, snap) = (scale(MARGIN, self.dpi()), scale(SNAP, self.dpi()));
+        let (anchor_origin, anchor_size) = self.anchor_area();
+        let rel_point = (point.0 - anchor_origin.0, point.1 - anchor_origin.1);
         place.drag(
-            point,
-            self.area(),
+            rel_point,
+            anchor_size,
             |edge| self.size_at(edge),
             press.grip,
             margin,
@@ -697,10 +943,32 @@ impl Bar {
                 self.animate(&self.highlight);
             }
             self.update();
+            match item {
+                Some(item)
+                    if tooltip_text(
+                        item,
+                        self.place.get(),
+                        self.open.get(),
+                        self.smart_sizing.get(),
+                    )
+                    .is_some() =>
+                {
+                    if self.tip_visible.get() {
+                        self.show_tooltip();
+                    } else {
+                        // SAFETY: window-owned timer.
+                        unsafe {
+                            SetTimer(Some(self.window), TIMER_TOOLTIP, TOOLTIP_DELAY_MS, None);
+                        }
+                    }
+                }
+                _ => self.hide_tooltip(),
+            }
         }
     }
 
     fn on_press(&self, x: i32, y: i32) {
+        self.hide_tooltip();
         let Some(item) = self.item_at(x, y) else {
             return;
         };
@@ -782,6 +1050,7 @@ impl Bar {
     fn on_leave(&self) {
         self.tracking.set(false);
         self.hovered.set(None);
+        self.hide_tooltip();
         self.update();
         self.hide_after(LINGER_MS);
     }
@@ -790,9 +1059,23 @@ impl Bar {
 impl Drop for Bar {
     fn drop(&mut self) {
         detach(self.window);
-        // SAFETY: the window belongs to this thread. It may be gone with its parent.
+        // SAFETY: the windows belong to this thread. They may be gone with their parent.
+        let _ = unsafe { DestroyWindow(self.tip_window) };
         let _ = unsafe { DestroyWindow(self.window) };
     }
+}
+
+extern "system" fn tip_procedure(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    // SAFETY: forwards unhandled messages to Windows.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
 extern "system" fn procedure(
@@ -816,6 +1099,7 @@ extern "system" fn procedure(
         (WM_CAPTURECHANGED, Some(bar)) => bar.pressed.set(None),
         (WM_TIMER, Some(bar)) if wparam.0 == TIMER_MOTION => bar.tick(),
         (WM_TIMER, Some(bar)) if wparam.0 == TIMER_HIDE => bar.on_timer(),
+        (WM_TIMER, Some(bar)) if wparam.0 == TIMER_TOOLTIP => bar.show_tooltip(),
         // The session keeps the keyboard.
         (WM_MOUSEACTIVATE, _) => return LRESULT(MA_NOACTIVATE as isize),
         // SAFETY: the arguments are the ones this procedure got.
@@ -878,5 +1162,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn tooltips_cover_actions_and_stay_within_bounds() {
+        let place = Place::default();
+        for item in ACTIONS {
+            assert!(tooltip_text(item, place, false, false).is_some());
+        }
+        assert!(tooltip_text(Item::Network, place, false, false).is_some());
+        assert!(tooltip_text(Item::Logo, place, false, false).is_some());
+        assert!(tooltip_text(Item::Title, place, false, false).is_none());
+
+        let anchor = (0, 0);
+        let screen = (1920, 1080);
+        let tip = (180, 28);
+        let (x, y) = place_tooltip(
+            Edge::Top,
+            anchor,
+            screen,
+            RECT {
+                left: 1880,
+                top: 8,
+                right: 1912,
+                bottom: 40,
+            },
+            tip,
+            6,
+            8,
+        );
+        assert!(x >= 8 && x + tip.0 <= screen.0 - 8);
+        assert_eq!(y, 46);
     }
 }

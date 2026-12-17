@@ -1,5 +1,5 @@
 // GPUI embeds the manifest: visual styles and per-monitor DPI.
-1 ICON "../../assets/rdp-rust.ico"
+1 ICON ICON_PATH
 
 1 VERSIONINFO
 FILEVERSION VERSION_NUMBERS
@@ -11,11 +11,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "RDP Rust"
+            VALUE "FileDescription", APP_NAME
             VALUE "FileVersion", VERSION_TEXT
-            VALUE "InternalName", "rdp-rust"
-            VALUE "OriginalFilename", "rdp-rust.exe"
-            VALUE "ProductName", "RDP Rust"
+            VALUE "InternalName", INTERNAL_NAME
+            VALUE "OriginalFilename", ORIGINAL_FILENAME
+            VALUE "ProductName", APP_NAME
             VALUE "ProductVersion", VERSION_TEXT
         END
     END

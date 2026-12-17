@@ -15,6 +15,7 @@ use gpui::{
     WindowOptions, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::searchable_list::SearchableListItem;
@@ -27,8 +28,12 @@ use gpui_component::{
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use rdp_rust_core::address::Address;
 use rdp_rust_core::settings::Settings;
+use rdp_rust_core::trust::TrustStore;
 use windows::Win32::Foundation::HWND;
 
+use crate::credentials::{self, Kind, SavedLogin};
+use crate::drives::{DriveInfo, DriveSelection};
+use crate::profiles::{Profile, ProfileStore};
 use crate::win;
 
 gpui_kit_assets::icon_assets!(
@@ -74,17 +79,28 @@ pub mod title {
         let mut options = TitleBar::window_options();
         if let Some(bar) = &mut options.titlebar {
             // What the taskbar shows.
-            bar.title = Some("RDP Rust".into());
+            bar.title = Some(win::APP_NAME.into());
         }
         options
     }
 
     pub fn bar(buttons: bool, window: &Window, cx: &App) -> impl IntoElement + use<> {
-        static LOGO_IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
-        let logo = LOGO_IMAGE.get_or_init(|| {
-            let picture = include_bytes!("../../../assets/rdp-rust.svg").to_vec();
-            Arc::new(Image::from_bytes(ImageFormat::Svg, picture))
-        });
+        let palette = crate::theme::current(cx.theme().mode.is_dark());
+        let svg = format!(
+            concat!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">"##,
+                r##"<defs>"##,
+                r##"<linearGradient id="o" x2=".35" y2="1"><stop stop-color="#{:06x}"/><stop offset="1" stop-color="#{:06x}"/></linearGradient>"##,
+                r##"<linearGradient id="d" x2=".25" y2="1"><stop stop-color="#{:06x}"/><stop offset="1" stop-color="#{:06x}"/></linearGradient>"##,
+                r##"</defs>"##,
+                r##"<rect x="1" y="1" width="22" height="22" rx="5" fill="url(#o)"/>"##,
+                r##"<rect x="3.5" y="3.5" width="17" height="17" rx="3" fill="url(#d)"/>"##,
+                r##"<path d="M7 7 19 12 14 14 12 19z" fill="#fff"/>"##,
+                r##"</svg>"##
+            ),
+            palette.logo_outer.0, palette.logo_outer.1, palette.logo_inner.0, palette.logo_inner.1,
+        );
+        let logo = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
         let color = match window.is_window_active() {
             true => cx.theme().foreground,
             false => cx.theme().muted_foreground,
@@ -102,8 +118,19 @@ pub mod title {
                     .pl(px(LOGO_LEFT))
                     .gap(px(TITLE_LEFT - LOGO_LEFT - LOGO))
                     .text_size(px(TITLE_SIZE))
-                    .child(img(logo.clone()).size(px(LOGO)))
-                    .child("RDP Rust"),
+                    .child(img(logo).size(px(LOGO)))
+                    .child(win::APP_NAME)
+                    .when(win::IS_DEV, |row| {
+                        row.child(
+                            div()
+                                .px_1p5()
+                                .rounded_sm()
+                                .bg(rgb(palette.badge_bg))
+                                .text_xs()
+                                .text_color(rgb(palette.badge_fg))
+                                .child("DEV"),
+                        )
+                    }),
             )
             .when(buttons, |bar| {
                 let (zoom, zoom_label) = match window.is_maximized() {
@@ -188,6 +215,10 @@ enum Control {
         label: &'static str,
         hint: &'static str,
     },
+    /// Visual local-drive picker bound to `drivestoredirect`.
+    Drives {
+        key: &'static str,
+    },
     Heading(&'static str),
 }
 
@@ -265,6 +296,14 @@ const PAGES: &[(&str, &[Control])] = &[
                 "displayconnectionbar",
                 "Show the connection bar in full screen",
             ),
+            Control::Heading("Multi-monitor"),
+            switch("use multimon", "Use all monitors in full screen"),
+            Control::Text {
+                key: "selectedmonitors",
+                label: "Selected monitors",
+                hint: "All. Or indices such as 0,1",
+            },
+            switch("span monitors", "Span monitors as one desktop"),
         ],
     ),
     (
@@ -288,10 +327,9 @@ const PAGES: &[(&str, &[Control])] = &[
                     (0, "This computer"),
                 ],
             },
-            Control::Text {
+            Control::Heading("Drives"),
+            Control::Drives {
                 key: "drivestoredirect",
-                label: "Drives",
-                hint: r"None. Use * for all, or C:\;D:\;",
             },
             Control::Heading("Available in the session"),
             switch("redirectclipboard", "Clipboard"),
@@ -300,6 +338,8 @@ const PAGES: &[(&str, &[Control])] = &[
             switch("redirectwebauthn", "Security keys and Windows Hello"),
             switch("redirectcomports", "Ports"),
             switch("audiocapturemode", "Microphone"),
+            switch("redirectcameras", "Cameras"),
+            switch("enable text input", "IME text input"),
         ],
     ),
     (
@@ -311,7 +351,10 @@ const PAGES: &[(&str, &[Control])] = &[
             inverted("disable full window drag", "Window contents while dragging"),
             inverted("disable menu anims", "Menu and window animation"),
             inverted("disable themes", "Visual styles"),
-            Control::Heading("Connection"),
+            Control::Heading("Transport and graphics"),
+            switch("use udp transport", "Use UDP transport when available"),
+            switch("use graphics pipeline", "Graphics pipeline (EGFX)"),
+            switch("use h264", "Hardware H.264 decoding"),
             switch("compression", "Compression"),
             switch(
                 "bitmapcachepersistenable",
@@ -337,6 +380,17 @@ const PAGES: &[(&str, &[Control])] = &[
                 "restricted admin",
                 "Restricted Admin: don't send the password to the computer",
             ),
+            switch(
+                "remote guard",
+                "Remote Credential Guard (delegate no password)",
+            ),
+            Control::Heading("Hyper-V VMConnect"),
+            Control::Text {
+                key: "vmconnect",
+                label: "VM ID",
+                hint: "Optional Hyper-V VM GUID (port 2179)",
+            },
+            switch("vmconnect basic", "Basic VM console mode"),
         ],
     ),
 ];
@@ -359,6 +413,24 @@ impl SearchableListItem for Choice {
     }
 }
 
+#[derive(Clone)]
+struct ThemePresetItem {
+    id: &'static str,
+    label: &'static str,
+}
+
+impl SearchableListItem for ThemePresetItem {
+    type Value = &'static str;
+
+    fn title(&self) -> SharedString {
+        self.label.into()
+    }
+
+    fn value(&self) -> &&'static str {
+        &self.id
+    }
+}
+
 /// What a control shows for a value. 4 is how mstsc writes "no gateway" into a file without one.
 fn shown(key: &str, value: i64) -> i64 {
     match (key, value) {
@@ -375,12 +447,26 @@ struct Launcher {
     /// Where "Save" writes.
     file: Option<PathBuf>,
     recent: Vec<String>,
+    profile_store: ProfileStore,
+    profiles: Vec<Profile>,
+    active_profile_id: Option<String>,
+    profile_query: String,
+    profile_search: Entity<InputState>,
+    saving_profile: bool,
+    profile_name: Entity<InputState>,
+    profile_group: Entity<InputState>,
+    local_drives: Vec<DriveInfo>,
+    saved_logins: Vec<SavedLogin>,
+    trusted_hosts: Vec<(String, String)>,
+    approved_count: usize,
+    theme_select: Entity<SelectState<Vec<ThemePresetItem>>>,
     page: usize,
     problem: Option<SharedString>,
     computer: Entity<InputState>,
     texts: HashMap<&'static str, Entity<InputState>>,
     choices: HashMap<&'static str, Entity<SelectState<Vec<Choice>>>>,
     subscriptions: Vec<Subscription>,
+    _aux_subscriptions: Vec<Subscription>,
 }
 
 /// Shows the window and returns when it is closed.
@@ -396,7 +482,7 @@ pub fn run(settings: Settings, file: Option<PathBuf>, leader: Option<std::fs::Fi
                 ..title::window_options()
             };
             let opened = cx.open_window(options, |window, cx| {
-                gpui_component::Theme::sync_system_appearance(Some(window), cx);
+                crate::theme::apply(Some(window), cx);
                 if let Ok(RawWindowHandle::Win32(handle)) =
                     window.window_handle().map(|handle| handle.as_raw())
                 {
@@ -457,24 +543,179 @@ impl Launcher {
             })
             .detach();
         }
+        let profile_store = ProfileStore::open_default();
+        let profiles = profile_store.list();
+        let profile_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search profiles…"));
+        let profile_name = cx.new(|cx| InputState::new(window, cx).placeholder("Profile name"));
+        let profile_group =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Group (optional)"));
+        let mut aux_subscriptions = Vec::new();
+        aux_subscriptions.push(cx.subscribe_in(
+            &profile_search,
+            window,
+            |launcher, input, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    launcher.profile_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
+        for field in [&profile_name, &profile_group] {
+            aux_subscriptions.push(cx.subscribe_in(field, window, |launcher, _, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    launcher.commit_profile(cx);
+                }
+            }));
+        }
+        let theme_cfg = crate::theme::load_config();
+        let theme_items: Vec<ThemePresetItem> = crate::theme::PRESETS
+            .iter()
+            .map(|&(id, label)| ThemePresetItem { id, label })
+            .collect();
+        let theme_selected = theme_items
+            .iter()
+            .position(|item| item.id == theme_cfg.preset)
+            .or(Some(0))
+            .map(IndexPath::new);
+        let theme_select = cx.new(|cx| SelectState::new(theme_items, theme_selected, window, cx));
+        aux_subscriptions.push(cx.subscribe_in(
+            &theme_select,
+            window,
+            |_, _, event: &SelectEvent<Vec<ThemePresetItem>>, window, cx| {
+                let SelectEvent::Confirm(Some(preset)) = event else {
+                    return;
+                };
+                let mut cfg = crate::theme::load_config();
+                cfg.preset = (*preset).to_owned();
+                let _ = crate::theme::save_config(&cfg);
+                crate::theme::apply(Some(window), cx);
+                cx.notify();
+            },
+        ));
         let mut launcher = Self {
             updates: crate::updates::Updates::new(leader),
             saved: settings.file.to_bytes(),
             settings,
             file,
             recent: load_recent(),
+            profile_store,
+            profiles,
+            active_profile_id: None,
+            profile_query: String::new(),
+            profile_search,
+            saving_profile: false,
+            profile_name,
+            profile_group,
+            local_drives: crate::drives::list_drives(),
+            saved_logins: Vec::new(),
+            trusted_hosts: Vec::new(),
+            approved_count: 0,
+            theme_select,
             page: 0,
             problem: None,
             computer: cx.new(|cx| InputState::new(window, cx)),
             texts: HashMap::new(),
             choices: HashMap::new(),
             subscriptions: Vec::new(),
+            _aux_subscriptions: aux_subscriptions,
         };
+        launcher.refresh_security_data();
         launcher.fill(window, cx);
         launcher
             .computer
             .update(cx, |input, cx| input.focus(window, cx));
         launcher
+    }
+
+    fn refresh_security_data(&mut self) {
+        self.saved_logins = credentials::list_saved();
+        self.trusted_hosts = TrustStore::load(win::data_directory().join("known_hosts"))
+            .map(|store| store.list())
+            .unwrap_or_default();
+        self.approved_count = TrustStore::load(win::data_directory().join("approved_files"))
+            .map(|store| store.list().len())
+            .unwrap_or(0);
+    }
+
+    fn start_save_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let existing = self
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| self.profiles.iter().find(|p| p.id == id));
+        let default_name = existing
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| self.settings.text("full address").to_owned());
+        let default_group = existing.map(|p| p.group.clone()).unwrap_or_default();
+        self.profile_name
+            .update(cx, |input, cx| input.set_value(default_name, window, cx));
+        self.profile_group
+            .update(cx, |input, cx| input.set_value(default_group, window, cx));
+        self.saving_profile = true;
+        self.profile_name
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn commit_profile(&mut self, cx: &mut Context<Self>) {
+        let name = self.profile_name.read(cx).value().to_string();
+        let group = self.profile_group.read(cx).value().to_string();
+        match self.profile_store.save(
+            self.active_profile_id.as_deref(),
+            &name,
+            &group,
+            &self.settings,
+        ) {
+            Ok(saved) => {
+                self.active_profile_id = Some(saved.id);
+                self.profiles = self.profile_store.list();
+                self.saving_profile = false;
+                self.problem = None;
+            }
+            Err(error) => {
+                self.problem = Some(crate::dialog::explain(&error).into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn select_profile(
+        &mut self,
+        id: &str,
+        connect_now: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.profile_store.load_settings(id) {
+            Ok(settings) => {
+                self.saved = settings.file.to_bytes();
+                self.settings = settings;
+                self.file = None;
+                self.active_profile_id = Some(id.to_owned());
+                self.problem = None;
+                self.fill(window, cx);
+                if connect_now {
+                    self.profile_store.touch(id);
+                    self.connect(window, cx);
+                }
+            }
+            Err(error) => {
+                self.problem = Some(crate::dialog::explain(&error).into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn delete_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Err(error) = self.profile_store.delete(id) {
+            self.problem = Some(crate::dialog::explain(&error).into());
+        } else {
+            if self.active_profile_id.as_deref() == Some(id) {
+                self.active_profile_id = None;
+            }
+            self.profiles = self.profile_store.list();
+        }
+        cx.notify();
     }
 
     /// Makes the controls show the current settings.
@@ -530,7 +771,7 @@ impl Launcher {
                     ));
                     self.choices.insert(key, state);
                 }
-                Control::Switch { .. } | Control::Heading(_) => {}
+                Control::Switch { .. } | Control::Drives { .. } | Control::Heading(_) => {}
             }
         }
         cx.notify();
@@ -737,6 +978,9 @@ impl Launcher {
             .arg(&path)
             .spawn()
             .context("The session did not start")?;
+        if let Some(id) = self.active_profile_id.as_deref() {
+            self.profile_store.touch(id);
+        }
 
         self.recent
             .retain(|known| !known.eq_ignore_ascii_case(&address));
@@ -757,7 +1001,8 @@ impl Launcher {
         let has_key = |control: &Control| match control {
             Control::Switch { key: own, .. }
             | Control::Choice { key: own, .. }
-            | Control::Text { key: own, .. } => *own == key,
+            | Control::Text { key: own, .. }
+            | Control::Drives { key: own } => *own == key,
             Control::Size { keys, .. } => keys.contains(&key),
             Control::Heading(_) => false,
         };
@@ -903,8 +1148,342 @@ impl Launcher {
                     .placeholder("As in the file")
                     .into_any_element(),
             ),
+            Control::Drives { key } => self.drives_picker(key, cx).into_any_element(),
             Control::Heading(text) => heading(text, cx).into_any_element(),
         }
+    }
+
+    fn drives_picker(&self, key: &'static str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let selection = DriveSelection::parse(self.settings.text(key));
+        let all_checked = selection.all;
+        let dyn_checked = selection.dynamic;
+        let mut column = v_flex()
+            .gap_2()
+            .child(
+                Switch::new("drives-all")
+                    .label("All drives (*)")
+                    .checked(all_checked)
+                    .on_change(cx.listener(move |launcher, on: &bool, _, cx| {
+                        let mut sel = DriveSelection::parse(launcher.settings.text(key));
+                        sel.all = *on;
+                        launcher.settings.set_text(key, &sel.to_rdp_value());
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Switch::new("drives-dynamic")
+                    .label("Drives plugged in later (DynamicDrives)")
+                    .checked(dyn_checked)
+                    .on_change(cx.listener(move |launcher, on: &bool, _, cx| {
+                        let mut sel = DriveSelection::parse(launcher.settings.text(key));
+                        sel.dynamic = *on;
+                        launcher.settings.set_text(key, &sel.to_rdp_value());
+                        cx.notify();
+                    })),
+            );
+        if !self.local_drives.is_empty() {
+            let items = self.local_drives.iter().map(|drive| {
+                let letter = drive.letter;
+                let checked = selection.all || selection.letters.contains(&letter);
+                Checkbox::new(("drive", usize::from(letter as u8)))
+                    .label(drive.display_name())
+                    .checked(checked)
+                    .disabled(all_checked)
+                    .on_change(cx.listener(move |launcher, on: &bool, _, cx| {
+                        let mut sel = DriveSelection::parse(launcher.settings.text(key));
+                        sel.toggle_letter(letter, *on);
+                        launcher.settings.set_text(key, &sel.to_rdp_value());
+                        cx.notify();
+                    }))
+            });
+            column = column.child(v_flex().pl_1().gap_1p5().children(items));
+        }
+        column
+    }
+
+    fn profiles_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (hover, ring, muted, border) = (
+            cx.theme().accent,
+            cx.theme().ring,
+            cx.theme().muted_foreground,
+            cx.theme().border,
+        );
+        let matching: Vec<_> = self
+            .profiles
+            .iter()
+            .filter(|profile| profile.matches(&self.profile_query))
+            .cloned()
+            .collect();
+        let active_id = self.active_profile_id.clone();
+
+        let header = h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(heading("Saved profiles", cx))
+            .child(
+                Button::new("save-profile-toggle")
+                    .xsmall()
+                    .label(if self.active_profile_id.is_some() {
+                        "Update profile"
+                    } else {
+                        "Save current"
+                    })
+                    .on_click(cx.listener(|launcher, _, window, cx| {
+                        launcher.start_save_profile(window, cx);
+                    })),
+            );
+
+        let editor = self.saving_profile.then(|| {
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.profile_name).small()),
+                )
+                .child(
+                    div()
+                        .w(px(130.))
+                        .flex_none()
+                        .child(Input::new(&self.profile_group).small()),
+                )
+                .child(
+                    Button::new("commit-profile")
+                        .small()
+                        .primary()
+                        .label("Save")
+                        .on_click(cx.listener(|launcher, _, _, cx| launcher.commit_profile(cx))),
+                )
+                .child(
+                    Button::new("cancel-profile")
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|launcher, _, _, cx| {
+                            launcher.saving_profile = false;
+                            cx.notify();
+                        })),
+                )
+        });
+
+        let search = (!self.profiles.is_empty()).then(|| Input::new(&self.profile_search).small());
+
+        v_flex()
+            .pt_2()
+            .gap_2()
+            .child(header)
+            .children(editor)
+            .children(search)
+            .when(
+                self.profiles.is_empty() && !self.saving_profile,
+                |section| {
+                    section.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Save reusable computer settings with names and groups."),
+                    )
+                },
+            )
+            .children(matching.into_iter().enumerate().map(|(index, profile)| {
+                let id_select = profile.id.clone();
+                let id_delete = profile.id.clone();
+                let is_active = active_id.as_deref() == Some(profile.id.as_str());
+                let subtitle = match (profile.username.is_empty(), profile.gateway.is_empty()) {
+                    (true, true) => profile.address.clone(),
+                    (false, true) => format!("{} · {}", profile.address, profile.username),
+                    (true, false) => format!("{} via {}", profile.address, profile.gateway),
+                    (false, false) => {
+                        format!(
+                            "{} · {} via {}",
+                            profile.address, profile.username, profile.gateway
+                        )
+                    }
+                };
+                h_flex()
+                    .id(("profile", index))
+                    .focusable()
+                    .tab_index(0)
+                    .mx(px(-8.))
+                    .px(px(7.))
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if is_active {
+                        border
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .focus_visible(move |style| style.border_color(ring))
+                    .on_click(
+                        cx.listener(move |launcher, event: &gpui::ClickEvent, window, cx| {
+                            launcher.select_profile(
+                                &id_select,
+                                event.click_count() == 2,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().text_sm().truncate().child(profile.name.clone()))
+                                    .when(!profile.group.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .px_1p5()
+                                                .rounded_sm()
+                                                .border_1()
+                                                .border_color(border)
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(profile.group.clone()),
+                                        )
+                                    }),
+                            )
+                            .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
+                    )
+                    .child(
+                        Button::new(("delete-profile", index))
+                            .xsmall()
+                            .label("Remove")
+                            .on_click(cx.listener(move |launcher, _, _, cx| {
+                                launcher.delete_profile(&id_delete, cx);
+                            })),
+                    )
+            }))
+    }
+
+    fn security_data_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let logins = v_flex()
+            .gap_1p5()
+            .child(heading("Saved logins (Windows Credential Manager)", cx))
+            .when(self.saved_logins.is_empty(), |col| {
+                col.child(div().text_xs().text_color(muted).child("No saved logins."))
+            })
+            .children(self.saved_logins.iter().enumerate().map(|(index, entry)| {
+                let kind = entry.kind;
+                let host = entry.host.clone();
+                let kind_label = match kind {
+                    Kind::Computer => "Computer",
+                    Kind::Gateway => "Gateway",
+                };
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(format!("{} · {} ({kind_label})", entry.host, entry.user)),
+                    )
+                    .child(
+                        Button::new(("forget-login", index))
+                            .xsmall()
+                            .label("Forget")
+                            .on_click(cx.listener(move |launcher, _, _, cx| {
+                                if let Err(error) = credentials::delete(kind, &host) {
+                                    launcher.problem = Some(format!("{error}").into());
+                                }
+                                launcher.refresh_security_data();
+                                cx.notify();
+                            })),
+                    )
+            }));
+
+        let certs = v_flex()
+            .gap_1p5()
+            .child(heading("Pinned server certificates", cx))
+            .when(self.trusted_hosts.is_empty(), |col| {
+                col.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("No pinned certificates."),
+                )
+            })
+            .children(
+                self.trusted_hosts
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (endpoint, pin))| {
+                        let ep = endpoint.clone();
+                        let short: String = pin.chars().take(16).collect();
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(format!("{endpoint} · {short}…")),
+                            )
+                            .child(
+                                Button::new(("revoke-cert", index))
+                                    .xsmall()
+                                    .label("Revoke")
+                                    .on_click(cx.listener(move |launcher, _, _, cx| {
+                                        let path = win::data_directory().join("known_hosts");
+                                        if let Ok(mut store) = TrustStore::load(path) {
+                                            let _ = store.remove(&ep);
+                                        }
+                                        launcher.refresh_security_data();
+                                        cx.notify();
+                                    })),
+                            )
+                    }),
+            );
+
+        let approved = h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(format!("Approved .rdp files: {}", self.approved_count)),
+            )
+            .when(self.approved_count > 0, |row| {
+                row.child(
+                    Button::new("clear-approvals")
+                        .xsmall()
+                        .label("Clear approvals")
+                        .on_click(cx.listener(|launcher, _, _, cx| {
+                            let path = win::data_directory().join("approved_files");
+                            if let Ok(mut store) = TrustStore::load(path) {
+                                let _ = store.clear();
+                            }
+                            launcher.refresh_security_data();
+                            cx.notify();
+                        })),
+                )
+            });
+
+        v_flex()
+            .pt_2()
+            .gap_3()
+            .child(logins)
+            .child(certs)
+            .child(approved)
     }
 
     /// The controls of the open page, with more space where fields end and switches begin.
@@ -1018,6 +1597,11 @@ impl Render for Launcher {
             .selected_index(self.page)
             .on_click(cx.listener(|launcher, page: &usize, _, cx| {
                 launcher.page = *page;
+                if *page == 3 {
+                    launcher.local_drives = crate::drives::list_drives();
+                } else if *page == PAGES.len() - 1 {
+                    launcher.refresh_security_data();
+                }
                 cx.notify();
             }))
             .children(PAGES.iter().map(|(title, _)| Tab::new().label(*title)));
@@ -1031,8 +1615,46 @@ impl Render for Launcher {
                 .py_1()
                 .gap_3()
                 .children(self.controls(cx))
+                .when(self.page == 0, |page| page.child(self.profiles_section(cx)))
                 .when(self.page == 0 && !self.recent.is_empty(), |page| {
                     page.child(self.recent_list(cx))
+                })
+                .when(self.page == 4, |page| {
+                    page.child(
+                        v_flex()
+                            .pt_2()
+                            .gap_2()
+                            .child(heading("Theme", cx))
+                            .child(
+                                h_flex()
+                                    .gap_4()
+                                    .child(
+                                        div()
+                                            .w(px(150.))
+                                            .flex_none()
+                                            .text_sm()
+                                            .child("Accent theme"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Select::new(&self.theme_select)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "Custom overrides can be set in {}",
+                                        crate::theme::config_path().display()
+                                    )),
+                            ),
+                    )
+                })
+                .when(self.page == PAGES.len() - 1, |page| {
+                    page.child(self.security_data_section(cx))
                 })
                 .overflow_y_scrollbar(),
         );
@@ -1146,7 +1768,8 @@ mod tests {
             let own: &[&str] = match control {
                 Control::Switch { key, .. }
                 | Control::Choice { key, .. }
-                | Control::Text { key, .. } => &[key],
+                | Control::Text { key, .. }
+                | Control::Drives { key } => &[key],
                 Control::Size { keys, .. } => keys,
                 Control::Heading(_) => &[],
             };

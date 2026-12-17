@@ -145,6 +145,18 @@ pub fn unicode(unit: u16) -> [FastPathInputEvent; 2] {
     [DOWN, RELEASE].map(|flags| FastPathInputEvent::UnicodeKeyboardEvent(flags, unit))
 }
 
+/// Synthetic Ctrl+Alt+Delete sequence for the toolbar and system menu.
+pub fn ctrl_alt_delete() -> [FastPathInputEvent; 6] {
+    [
+        FastPathInputEvent::KeyboardEvent(DOWN, CONTROL),
+        FastPathInputEvent::KeyboardEvent(DOWN, ALT),
+        FastPathInputEvent::KeyboardEvent(EXTENDED, DELETE),
+        FastPathInputEvent::KeyboardEvent(EXTENDED | RELEASE, DELETE),
+        FastPathInputEvent::KeyboardEvent(RELEASE, ALT),
+        FastPathInputEvent::KeyboardEvent(RELEASE, CONTROL),
+    ]
+}
+
 pub fn toggle_keys(scroll: bool, num: bool, caps: bool) -> FastPathInputEvent {
     let mut flags = SynchronizeFlags::empty();
     flags.set(SynchronizeFlags::SCROLL_LOCK, scroll);
@@ -414,6 +426,7 @@ mod tests {
             release(&mut keyboard, 0x23, END, true),
             sent(&[(EXTENDED | RELEASE, END)])
         );
+        assert_eq!(ctrl_alt_delete().len(), 6);
     }
 
     #[test]

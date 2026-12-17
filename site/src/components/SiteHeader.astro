@@ -76,19 +76,35 @@ const NAV_ITEMS = [
       </a>
 
       <a
-        href="https://github.com/dolimight/rdp-rust/releases"
+        href="https://github.com/dolimight/rdp-rust/releases/latest"
         target="_blank"
         rel="noopener noreferrer"
+        data-latest-download
         class={cn(
           buttonVariants({ size: "sm" }),
           "bg-foreground font-semibold text-background hover:bg-[#ffac49] hover:text-[#07080b]"
         )}
       >
-        Get v0.1.2
+        Install now
       </a>
     </div>
   </div>
 </header>
+
+<script>
+  import { fetchLatestRelease } from "@/lib/release"
+
+  const link = document.querySelector<HTMLAnchorElement>("a[data-latest-download]")
+  if (link) {
+    fetchLatestRelease().then((release) => {
+      if (release.isDirectDownload) {
+        link.href = release.downloadUrl
+        link.removeAttribute("target")
+        link.removeAttribute("rel")
+      }
+    })
+  }
+</script>
 
 <script is:inline>
   (() => {

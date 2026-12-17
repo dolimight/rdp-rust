@@ -2,6 +2,22 @@
 
 use std::path::PathBuf;
 
+/// True for debug builds and `--features dev` local builds, isolating them from production.
+pub const IS_DEV: bool = cfg!(any(debug_assertions, feature = "dev"));
+pub const APP_NAME: &str = if IS_DEV { "RDP Rust Dev" } else { "RDP Rust" };
+pub const DATA_DIR_NAME: &str = if IS_DEV { "rdp-rust-dev" } else { "rdp-rust" };
+pub const CREDENTIAL_PREFIX: &str = if IS_DEV { "rdp-rust-dev" } else { "rdp-rust" };
+pub const LOG_FILE_NAME: &str = if IS_DEV {
+    "rdp-rust-dev.log"
+} else {
+    "rdp-rust.log"
+};
+pub const INSTALL_EXE_REL: &str = if IS_DEV {
+    "Programs/RDP Rust Dev/rdp-rust-dev.exe"
+} else {
+    "Programs/RDP Rust/rdp-rust.exe"
+};
+
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
@@ -145,20 +161,44 @@ pub unsafe fn attached<'a, T>(window: HWND) -> Option<&'a T> {
     unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const T).as_ref() }
 }
 
-/// `%APPDATA%\rdp-rust`, created when missing.
+/// `%APPDATA%\rdp-rust` (or `rdp-rust-dev` in dev builds), created when missing.
 pub fn data_directory() -> PathBuf {
     directory("APPDATA")
 }
 
-/// `%LOCALAPPDATA%\rdp-rust`, created when missing.
+/// `%LOCALAPPDATA%\rdp-rust` (or `rdp-rust-dev` in dev builds), created when missing.
 pub fn local_directory() -> PathBuf {
     directory("LOCALAPPDATA")
 }
 
 fn directory(variable: &str) -> PathBuf {
-    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_default()).join("rdp-rust");
+    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_default()).join(DATA_DIR_NAME);
     if let Err(error) = std::fs::create_dir_all(&path) {
         tracing::warn!(%error, path = %path.display(), "Unable to create a settings folder");
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_identity_matches_channel() {
+        if cfg!(any(debug_assertions, feature = "dev")) {
+            assert!(IS_DEV);
+            assert_eq!(APP_NAME, "RDP Rust Dev");
+            assert_eq!(DATA_DIR_NAME, "rdp-rust-dev");
+            assert_eq!(CREDENTIAL_PREFIX, "rdp-rust-dev");
+            assert_eq!(LOG_FILE_NAME, "rdp-rust-dev.log");
+            assert_eq!(INSTALL_EXE_REL, "Programs/RDP Rust Dev/rdp-rust-dev.exe");
+        } else {
+            assert!(!IS_DEV);
+            assert_eq!(APP_NAME, "RDP Rust");
+            assert_eq!(DATA_DIR_NAME, "rdp-rust");
+            assert_eq!(CREDENTIAL_PREFIX, "rdp-rust");
+            assert_eq!(LOG_FILE_NAME, "rdp-rust.log");
+            assert_eq!(INSTALL_EXE_REL, "Programs/RDP Rust/rdp-rust.exe");
+        }
+    }
 }

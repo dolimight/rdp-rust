@@ -57,6 +57,34 @@ impl TrustStore {
             endpoint.to_lowercase().replace(char::is_whitespace, ""),
             fingerprint.to_owned(),
         );
+        self.save()
+    }
+
+    pub fn list(&self) -> Vec<(String, String)> {
+        self.pins
+            .iter()
+            .map(|(endpoint, pin)| (endpoint.clone(), pin.clone()))
+            .collect()
+    }
+
+    pub fn remove(&mut self, endpoint: &str) -> io::Result<bool> {
+        let key = endpoint.to_lowercase().replace(char::is_whitespace, "");
+        if self.pins.remove(&key).is_none() {
+            return Ok(false);
+        }
+        self.save()?;
+        Ok(true)
+    }
+
+    pub fn clear(&mut self) -> io::Result<()> {
+        if self.pins.is_empty() {
+            return Ok(());
+        }
+        self.pins.clear();
+        self.save()
+    }
+
+    fn save(&self) -> io::Result<()> {
         if let Some(folder) = self.path.parent() {
             fs::create_dir_all(folder)?;
         }
@@ -96,5 +124,32 @@ mod tests {
             fingerprint(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn lists_removes_and_clears_pins() {
+        let folder =
+            std::env::temp_dir().join(format!("rdp-rust-trust-manage-{}", std::process::id()));
+        let path = folder.join("known_hosts");
+        let mut store = TrustStore::load(path.clone()).unwrap();
+        store.accept("b.example:3389", "22").unwrap();
+        store.accept("a.example:3389", "11").unwrap();
+        assert_eq!(
+            store.list(),
+            vec![
+                ("a.example:3389".into(), "11".into()),
+                ("b.example:3389".into(), "22".into()),
+            ]
+        );
+        assert!(store.remove("A.example:3389").unwrap());
+        assert!(!store.remove("missing:3389").unwrap());
+        let reloaded = TrustStore::load(path.clone()).unwrap();
+        assert_eq!(
+            reloaded.list(),
+            vec![("b.example:3389".into(), "22".into())]
+        );
+        store.clear().unwrap();
+        assert!(TrustStore::load(path).unwrap().list().is_empty());
+        fs::remove_dir_all(folder).unwrap();
     }
 }

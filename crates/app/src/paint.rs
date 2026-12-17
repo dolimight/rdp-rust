@@ -47,6 +47,9 @@ pub struct Theme {
     /// The face and the edge of a button.
     pub button: Color,
     pub button_border: Color,
+    pub accent: Color,
+    pub logo_outer: (Color, Color),
+    pub logo_inner: (Color, Color),
 }
 
 pub const DANGER: Color = 0xEF4444;
@@ -54,7 +57,9 @@ pub const WHITE: Color = 0xFFFFFF;
 
 impl Theme {
     pub fn current() -> Self {
-        match is_dark() {
+        let dark = is_dark();
+        let palette = crate::theme::current(dark);
+        match dark {
             true => Self {
                 background: 0x0A0A0A,
                 foreground: 0xFAFAFA,
@@ -63,6 +68,9 @@ impl Theme {
                 hover: 0x292929,
                 button: 0x151515,
                 button_border: 0x2F2F2F,
+                accent: palette.progress,
+                logo_outer: palette.logo_outer,
+                logo_inner: palette.logo_inner,
             },
             false => Self {
                 background: 0xFFFFFF,
@@ -72,6 +80,9 @@ impl Theme {
                 hover: 0xE5E5E5,
                 button: 0xFFFFFF,
                 button_border: 0xE5E5E5,
+                accent: palette.progress,
+                logo_outer: palette.logo_outer,
+                logo_inner: palette.logo_inner,
             },
         }
     }
@@ -147,6 +158,10 @@ pub enum Glyph {
     FullScreen = 0xE740,
     Pin = 0xE718,
     Unpin = 0xE77A,
+    Keyboard = 0xE765,
+    Camera = 0xE722,
+    Refresh = 0xE72C,
+    SmartSizing = 0xE9A6,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -449,8 +464,9 @@ impl Graphics<'_> {
                 self.fill(area, radius, start);
             }
         };
-        layer(1., 5., 0.35, 0xFFAC49, 0xFF621B);
-        layer(3.5, 3., 0.25, 0x373C4B, 0x15171D);
+        let theme = Theme::current();
+        layer(1., 5., 0.35, theme.logo_outer.0, theme.logo_outer.1);
+        layer(3.5, 3., 0.25, theme.logo_inner.0, theme.logo_inner.1);
         let points = POINTER.map(|(x, y)| Vector2 {
             X: left + x * unit,
             Y: top + y * unit,

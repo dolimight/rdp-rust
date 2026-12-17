@@ -5,6 +5,12 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# Builds an isolated side-by-side "RDP Rust Dev" app with separate install path,
+# settings/log directories, Credential Manager namespace, and disabled auto-updates.
+dev = []
+
 [dependencies]
 rdp-rust-core = { path = "../core" }
 anyhow = "1"
@@ -19,16 +25,18 @@ gpui = { version = "0.3.0", default-features = false }
 gpui-component = "1.0.0"
 gpui-kit-assets = "1.0.0"
 gpui_platform = "0.3.0"
-ironrdp-client = { version = "0.2.0", default-features = false, features = ["rustls", "gateway", "sound", "clipboard", "rdpdr", "smartcard", "webauthn"] }
+ironrdp-client = { version = "0.2.0", default-features = false, features = ["rustls", "gateway", "sound", "clipboard", "rdpdr", "smartcard", "webauthn", "udp", "camera", "remote-guard", "vmconnect", "text-input"] }
 ironrdp-cliprdr = "0.9"
 ironrdp-cliprdr-native = "0.9.1"
 ironrdp-cfg = "0.4"
 ironrdp-connector = "0.13"
+ironrdp-displaycontrol = "0.11"
 ironrdp-error = "0.2"
 ironrdp-graphics = "0.11"
 ironrdp-mstsgu = "0.1.1"
 ironrdp-pdu = "0.11.1"
 ironrdp-rdpdr-native = "0.9.1"
+ironrdp-rdpei = "0.3"
 ironrdp-session = "0.14"
 ironrdp-tls = { version = "0.3.1", default-features = false, features = ["rustls"] }
 raw-window-handle = "0.6"
@@ -54,8 +62,11 @@ features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
     "Win32_System_SystemServices",
@@ -65,6 +76,7 @@ features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]

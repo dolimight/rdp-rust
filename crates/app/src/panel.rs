@@ -256,7 +256,11 @@ impl Panel {
                         let phase = start.elapsed().as_secs_f32() * 3.5;
                         let length = area.width * 0.23;
                         let offset = (area.width - length) * (1. - phase.cos()) * 0.5;
-                        graphics.fill(Area::new(area.left + offset, 6., length, 2.), 1., 0xEA7837);
+                        graphics.fill(
+                            Area::new(area.left + offset, 6., length, 2.),
+                            1.,
+                            theme.accent,
+                        );
                     }
                     graphics.text(heading, area, TEXT_SIZE, theme.foreground, Align::Heading);
                     let top = self.heights(area.width).0 + GAP;

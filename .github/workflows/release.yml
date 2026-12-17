@@ -124,6 +124,37 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: release-input
+      - name: Authenticode sign installer (when configured)
+        env:
+          AUTHENTICODE_PFX_BASE64: ${{ secrets.AUTHENTICODE_PFX_BASE64 }}
+          AUTHENTICODE_PFX_PASSWORD: ${{ secrets.AUTHENTICODE_PFX_PASSWORD }}
+          AUTHENTICODE_TIMESTAMP_URL: ${{ vars.AUTHENTICODE_TIMESTAMP_URL }}
+        run: |
+          if (-not $env:AUTHENTICODE_PFX_BASE64) {
+            Write-Host "Skipping Authenticode signing (AUTHENTICODE_PFX_BASE64 not configured)"
+            exit 0
+          }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          $ts = if ($env:AUTHENTICODE_TIMESTAMP_URL) { $env:AUTHENTICODE_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:AUTHENTICODE_PFX_BASE64))
+            & $signtool sign /fd SHA256 /tr $ts /td SHA256 /f $pfx /p $env:AUTHENTICODE_PFX_PASSWORD "target/installer/rdp-rust-$env:VERSION-setup.exe"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+      - name: Generate WinGet manifests
+        if: env.CHANNEL == 'stable'
+        run: node scripts/winget.mjs $env:VERSION "target/installer/rdp-rust-$env:VERSION-setup.exe"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: env.CHANNEL == 'stable'
+        with:
+          name: winget-manifests
+          if-no-files-found: error
+          retention-days: 30
+          path: target/winget/
       - name: Sign manifest
         env:
           RDP_UPDATE_KEY: ${{ secrets.RDP_UPDATE_KEY }}

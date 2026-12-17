@@ -37,6 +37,15 @@ export function resolve({ releases, base, head, run, now, channel, scheduled, ta
   return {channel, version: prefix+Math.max(Number(run),previous+1), ref: head}
 }
 
+export const STABLE_ALIAS_ASSET = 'rdp-rust-setup.exe'
+
+export function releaseFiles(version, channel) {
+  const versioned = 'rdp-rust-' + version + '-setup.exe'
+  return channel === 'stable'
+    ? [versioned, STABLE_ALIAS_ASSET, channel + '.json', channel + '.sig', 'SHA256SUMS']
+    : [versioned, channel + '.json', channel + '.sig', 'SHA256SUMS']
+}
+
 export function seal({version, channel, commit, notes, data, privateKey, publicKey}) {
   if (!(channel==='stable' ? stable : nightly).test('v'+version) || !['stable','nightly'].includes(channel) || !sha.test(commit)) throw Error('Invalid release identity')
   if (data.length===0 || data.length>256*1024*1024) throw Error('Invalid package size')
@@ -78,13 +87,22 @@ function main() {
     const publicKey=readFileSync('crates/app/src/updates/public.ed25519')
     const {json,signature,manifest}=seal({version,channel,data,privateKey,publicKey,commit:git('rev-parse','HEAD'),notes:readFileSync('release-notes.txt','utf8')})
     mkdirSync('target/publish',{recursive:true})
-    for (const [name,body] of [[manifest.asset,data],[channel+'.json',json],[channel+'.sig',signature],['SHA256SUMS',manifest.sha256+'  '+manifest.asset+'\n']]) {
+    const sums = channel==='stable'
+      ? `${manifest.sha256}  ${manifest.asset}\n${manifest.sha256}  ${STABLE_ALIAS_ASSET}\n`
+      : `${manifest.sha256}  ${manifest.asset}\n`
+    const outputs = [
+      [manifest.asset,data],
+      ...(channel==='stable' ? [[STABLE_ALIAS_ASSET,data]] : []),
+      [channel+'.json',json],
+      [channel+'.sig',signature],
+      ['SHA256SUMS',sums],
+    ]
+    for (const [name,body] of outputs) {
       writeFileSync('target/publish/'+name,body)
     }
   } else if (mode==='publish') {
     const tag='v'+version
-    const name='rdp-rust-'+version+'-setup.exe'
-    const files=[name,channel+'.json',channel+'.sig','SHA256SUMS']
+    const files=releaseFiles(version, channel)
     gh('release','create',tag,'--draft','--target',git('rev-parse','HEAD'),'--title','RDP Rust '+version,'--notes-file','release-notes.txt',...files.map(f=>'target/publish/'+f))
     gh('release','download',tag,'--dir','target/verify')
     for(const f of files) if(!readFileSync('target/verify/'+f).equals(readFileSync('target/publish/'+f))) throw Error('Upload verification failed')

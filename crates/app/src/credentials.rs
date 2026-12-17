@@ -2,7 +2,8 @@
 
 use rdp_rust_core::settings::split_user;
 use windows::Win32::Security::Credentials::{
-    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW,
+    CredFree, CredReadW, CredWriteW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -37,10 +38,25 @@ impl Login {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+impl Drop for Login {
+    fn drop(&mut self) {
+        // SAFETY: clearing the underlying UTF-8 bytes to zero keeps valid UTF-8.
+        unsafe { wipe(self.password.as_bytes_mut()) };
+        self.password.clear();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Computer,
     Gateway,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedLogin {
+    pub kind: Kind,
+    pub host: String,
+    pub user: String,
 }
 
 impl Kind {
@@ -49,7 +65,11 @@ impl Kind {
             Self::Computer => "computer",
             Self::Gateway => "gateway",
         };
-        format!("rdp-rust/{kind}/{}", host.to_ascii_lowercase())
+        format!(
+            "{}/{kind}/{}",
+            crate::win::CREDENTIAL_PREFIX,
+            host.to_ascii_lowercase()
+        )
     }
 }
 
@@ -113,6 +133,60 @@ pub fn save(kind: Kind, host: &str, login: &Login) -> windows::core::Result<()> 
     result
 }
 
+pub fn delete(kind: Kind, host: &str) -> windows::core::Result<()> {
+    let target = wide(&kind.target(host));
+    // SAFETY: `target` outlives the call.
+    unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) }
+}
+
+/// Lists logins saved by this build in Windows Credential Manager (never returns passwords).
+pub fn list_saved() -> Vec<SavedLogin> {
+    let filter = wide(&format!("{}/*", crate::win::CREDENTIAL_PREFIX));
+    let mut count = 0u32;
+    let mut list: *mut *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: Windows allocates `list` on success, which is freed below via `CredFree`.
+    let ok =
+        unsafe { CredEnumerateW(PCWSTR(filter.as_ptr()), None, &mut count, &mut list).is_ok() };
+    if !ok || list.is_null() {
+        return Vec::new();
+    }
+    let computer_prefix = format!("{}/computer/", crate::win::CREDENTIAL_PREFIX);
+    let gateway_prefix = format!("{}/gateway/", crate::win::CREDENTIAL_PREFIX);
+    let mut saved = Vec::new();
+    // SAFETY: `list` contains `count` valid credential pointers until `CredFree`.
+    unsafe {
+        let entries = std::slice::from_raw_parts(list, count as usize);
+        for &entry in entries {
+            if entry.is_null() {
+                continue;
+            }
+            let cred = &*entry;
+            let target = cred.TargetName.to_string().unwrap_or_default();
+            let user = cred.UserName.to_string().unwrap_or_default();
+            if let Some(host) = target.strip_prefix(&computer_prefix) {
+                saved.push(SavedLogin {
+                    kind: Kind::Computer,
+                    host: host.to_owned(),
+                    user,
+                });
+            } else if let Some(host) = target.strip_prefix(&gateway_prefix) {
+                saved.push(SavedLogin {
+                    kind: Kind::Gateway,
+                    host: host.to_owned(),
+                    user,
+                });
+            }
+        }
+        CredFree(list.cast());
+    }
+    saved.sort_by(|a, b| {
+        a.host
+            .cmp(&b.host)
+            .then_with(|| (a.kind as u8).cmp(&(b.kind as u8)))
+    });
+    saved
+}
+
 pub struct Question<'a> {
     pub kind: Kind,
     pub host: &'a str,
@@ -125,7 +199,7 @@ pub struct Question<'a> {
 
 /// Asks for a login with a dialog that `show` shows. Returns it and whether to save it.
 pub fn ask(question: &Question<'_>, show: impl FnOnce(Prompt) -> Answer) -> Option<(Login, bool)> {
-    let answer = show(Prompt {
+    let mut answer = show(Prompt {
         icon: Icon::Key,
         heading: match question.kind {
             Kind::Computer => format!("Sign in to {}", question.host),
@@ -143,13 +217,30 @@ pub fn ask(question: &Question<'_>, show: impl FnOnce(Prompt) -> Answer) -> Opti
         buttons: &["Cancel", "Sign in"],
         default: 1,
     });
-    (answer.button == Some(1)).then(|| (Login::new(&answer.user, answer.password), answer.checked))
+    (answer.button == Some(1)).then(|| {
+        (
+            Login::new(&answer.user, std::mem::take(&mut answer.password)),
+            answer.checked,
+        )
+    })
 }
 
 /// Overwrites a secret in a way the compiler may not remove.
-fn wipe<T: Default + Copy>(secret: &mut [T]) {
+pub(crate) fn wipe<T: Default + Copy>(secret: &mut [T]) {
     for item in secret {
         // SAFETY: `item` is a valid reference.
         unsafe { std::ptr::write_volatile(item, T::default()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wipe_zeroes_bytes() {
+        let mut secret = *b"s3cr3t!";
+        wipe(&mut secret);
+        assert_eq!(secret, [0; 7]);
     }
 }

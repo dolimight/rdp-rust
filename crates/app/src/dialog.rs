@@ -87,6 +87,14 @@ pub struct Answer {
     pub password: String,
 }
 
+impl Drop for Answer {
+    fn drop(&mut self) {
+        // SAFETY: zeroing UTF-8 bytes keeps valid UTF-8.
+        unsafe { crate::credentials::wipe(self.password.as_bytes_mut()) };
+        self.password.clear();
+    }
+}
+
 /// Shows a dialog over `parent` and waits for the answer. Messages of this thread's windows are
 /// handled meanwhile.
 pub fn prompt(parent: Option<HWND>, prompt: Prompt) -> Answer {
@@ -190,7 +198,7 @@ fn run(prompt: Prompt, owner: Owner, sender: Sender<Answer>, opened: Sender<()>)
                 ..title::window_options()
             };
             let window = cx.open_window(options, move |window, cx| {
-                gpui_component::Theme::sync_system_appearance(Some(window), cx);
+                crate::theme::apply(Some(window), cx);
                 let dialog = cx.new(|cx| Dialog::new(prompt, owner, sender, window, cx));
                 cx.new(|cx| Root::new(dialog, window, cx))
             });
@@ -277,7 +285,8 @@ impl Dialog {
         let mut answer = Answer {
             button: Some(button),
             checked: self.checked,
-            ..Default::default()
+            user: String::new(),
+            password: String::new(),
         };
         if let Some((user, password)) = self
             .login

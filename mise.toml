@@ -17,6 +17,16 @@ run = "cargo build --release --manifest-path tools/fxc/Cargo.toml"
 depends = ["setup"]
 run = "pwsh -NoProfile -File scripts/build.ps1"
 
+[tasks.build-dev]
+description = "Build isolated side-by-side RDP Rust Dev binary into target/dev"
+depends = ["setup"]
+run = "pwsh -NoProfile -File scripts/build.ps1 -Dev"
+
+[tasks.dev]
+description = "Run isolated local RDP Rust Dev build directly"
+depends = ["setup"]
+run = "cargo run -p rdp-rust --features dev"
+
 [tasks.test]
 depends = ["setup"]
 run = "cargo test --workspace --locked"
@@ -25,3 +35,8 @@ run = "cargo test --workspace --locked"
 description = "Build the installer into target/installer (needs Inno Setup 6)"
 depends = ["build"]
 run = '"{{env.LOCALAPPDATA}}/Programs/Inno Setup 6/ISCC.exe" installer/rdp-rust.iss'
+
+[tasks.installer-dev]
+description = "Build isolated side-by-side RDP Rust Dev installer into target/installer (needs Inno Setup 6)"
+depends = ["build-dev"]
+run = '"{{env.LOCALAPPDATA}}/Programs/Inno Setup 6/ISCC.exe" /DDevBuild=1 installer/rdp-rust.iss'

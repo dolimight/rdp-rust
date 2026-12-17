@@ -1,7 +1,12 @@
 ---
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import "@/styles/global.css"
 import { FAQ_ITEMS } from "@/data/faq"
 import { cn } from "@/lib/utils"
+
+const cargoToml = readFileSync(resolve(process.cwd(), "../Cargo.toml"), "utf8")
+const appVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1] ?? "0.1.2"
 
 interface Props {
   title?: string
@@ -43,9 +48,9 @@ const structuredData = {
       alternateName: "rdp-rust",
       description,
       url: siteUrl.href,
-      downloadUrl: "https://github.com/dolimight/rdp-rust/releases",
-      installUrl: "https://github.com/dolimight/rdp-rust/releases",
-      softwareVersion: "0.1.2",
+      downloadUrl: "https://github.com/dolimight/rdp-rust/releases/latest",
+      installUrl: "https://github.com/dolimight/rdp-rust/releases/latest",
+      softwareVersion: appVersion,
       applicationCategory: "UtilitiesApplication",
       applicationSubCategory: "Remote Desktop Client",
       operatingSystem: "Windows 10, Windows 11 (x64)",

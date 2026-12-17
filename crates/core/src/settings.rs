@@ -28,18 +28,27 @@ const INT_DEFAULTS: &[(&str, i64)] = &[
     ("disable wallpaper", 0),
     ("displayconnectionbar", 1),
     ("dynamic resolution", 1),
+    ("enable text input", 1),
     ("enablecredsspsupport", 1),
     ("gatewayusagemethod", 4),
     ("keyboardhook", 2),
     ("prompt for credentials", 0),
-    ("promptcredentialonce", 0),
+    ("promptcredentialonce", 1),
+    ("redirectcameras", 0),
     ("redirectclipboard", 1),
     ("redirectprinters", 1),
     ("redirectsmartcards", 1),
+    ("remote guard", 0),
     ("screen mode id", 2), // mstsc: 0, which it later turns into full screen
     ("server port", 3389),
     ("session bpp", 32), // mstsc: 16
     ("smart sizing", 0),
+    ("span monitors", 0),
+    ("use graphics pipeline", 1),
+    ("use h264", 1),
+    ("use multimon", 0),
+    ("use udp transport", 1),
+    ("vmconnect basic", 0),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,13 +104,36 @@ impl Settings {
         .find(|t| !t.is_empty())?;
         let mut address = Address::parse(text)?;
         if address.port.is_none() {
-            address.port = Some(
+            let default_port = if self.vmconnect_id().is_some() {
+                2179
+            } else {
                 u16::try_from(self.int("server port"))
                     .ok()
-                    .filter(|&port| port != 0)?,
-            );
+                    .filter(|&port| port != 0)?
+            };
+            address.port = Some(default_port);
         }
         Some(address)
+    }
+
+    /// Hyper-V VM GUID when connecting via VMConnect (`pcb` or `vmconnect`), if set.
+    pub fn vmconnect_id(&self) -> Option<&str> {
+        [self.text("vmconnect"), self.text("pcb")]
+            .into_iter()
+            .map(str::trim)
+            .find(|value| !value.is_empty())
+    }
+
+    /// Effective `camerastoredirect` value: explicit list, or `*` when `redirectcameras` is enabled.
+    pub fn cameras_to_redirect(&self) -> &str {
+        let explicit = self.text("camerastoredirect").trim();
+        if !explicit.is_empty() {
+            explicit
+        } else if self.flag("redirectcameras") {
+            "*"
+        } else {
+            ""
+        }
     }
 
     pub fn gateway(&self) -> Gateway {
@@ -147,6 +179,7 @@ impl Settings {
         add(self.flag("redirectcomports"), "Ports");
         add(self.flag("redirectwebauthn"), "Security keys");
         add(self.flag("audiocapturemode"), "Microphone");
+        add(!self.cameras_to_redirect().is_empty(), "Cameras");
         list
     }
 }
@@ -250,6 +283,28 @@ mod tests {
         assert_eq!(
             settings("username:s:me@corp.example").user(),
             ("me@corp.example".into(), "".into())
+        );
+    }
+
+    #[test]
+    fn vmconnect_defaults_port_to_2179_and_cameras_show_in_redirections() {
+        let vm = settings(
+            "full address:s:hyperv-host\nvmconnect:s:11111111-2222-3333-4444-555555555555",
+        );
+        assert_eq!(
+            vm.vmconnect_id(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+        assert_eq!(vm.target().unwrap().to_string(), "hyperv-host:2179");
+        assert!(
+            settings("redirectcameras:i:1")
+                .redirections()
+                .contains(&"Cameras")
+        );
+        assert_eq!(settings("redirectcameras:i:1").cameras_to_redirect(), "*");
+        assert_eq!(
+            settings("camerastoredirect:s:USB Cam").cameras_to_redirect(),
+            "USB Cam"
         );
     }
 }
