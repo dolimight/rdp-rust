@@ -1,5 +1,6 @@
 param(
-    [switch]$Dev
+    [switch]$Dev,
+    [switch]$Test
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,12 +15,23 @@ $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
 # Opus uses CMake and embeds __FILE__ independently of rustc.
 $homePrefix = $env:USERPROFILE.Replace('\','/')
 $env:CFLAGS_x86_64_pc_windows_gnullvm = "-ffile-prefix-map=$homePrefix=/build"
-$cargoArgs = @('build', '--locked', '--release', '-p', 'rdp-rust', '-j', '6')
+$cargoArgs = @('build', '--locked', '--release', '-p', 'rdp-rust')
+if ($env:CARGO_BUILD_JOBS) {
+    $cargoArgs += @('-j', $env:CARGO_BUILD_JOBS)
+}
 if ($Dev) {
     $cargoArgs += @('--features', 'dev')
 }
 & cargo @cargoArgs
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if ($Test) {
+    $testArgs = @('test', '--workspace', '--locked', '--release')
+    if ($env:CARGO_BUILD_JOBS) {
+        $testArgs += @('-j', $env:CARGO_BUILD_JOBS)
+    }
+    & cargo @testArgs
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
 $binary = Join-Path $PWD 'target/release/rdp-rust.exe'
 $bytes = [IO.File]::ReadAllBytes($binary)
 foreach ($encoding in @([Text.Encoding]::UTF8,[Text.Encoding]::Unicode)) {
