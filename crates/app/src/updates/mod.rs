@@ -1,6 +1,7 @@
 mod background;
 mod feed;
 mod install;
+mod notify;
 mod tray_menu;
 use anyhow::Result;
 pub use background::{ARG_CONNECT_PROFILE, ARG_OPEN_UPDATES, run as run_background};
@@ -265,6 +266,12 @@ impl Updates {
                     self.notes = m.notes;
                     if !self.failed_install {
                         self.status = format!("Version {} is ready to install", m.version);
+                        let _ = notify::show_toast(
+                            &format!("{} {} is ready to install", crate::win::APP_NAME, m.version),
+                            "Click to open Updates and restart to finish installing.",
+                            Some("Open Updates"),
+                            None,
+                        );
                     }
                 }
                 Event::Available(candidate) => {
