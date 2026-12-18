@@ -7,6 +7,7 @@
   #define Built "..\target\dev\" + Program
   #define CopyrightFile "..\target\dev\COPYRIGHT-library.html"
   #define AppIdValue "{{7E4B2F91-9A3C-4E1D-B820-6D5F4A8E2C17}"
+  #define Aumid "RDPRust.Dev"
   #define ProgId "RDPRustDev.Connection"
   #define SetupIcon "..\assets\rdp-rust-dev.ico"
   #define WizardPanel "wizard-dev.png"
@@ -17,6 +18,7 @@
   #define Built "..\target\release\" + Program
   #define CopyrightFile "..\target\release\COPYRIGHT-library.html"
   #define AppIdValue "{{3C0E6C0B-6C0F-4D0B-9B6E-52B7A6C1D94E}"
+  #define Aumid "RDPRust.App"
   #define ProgId "RDPRust.Connection"
   #define SetupIcon "..\assets\rdp-rust.ico"
   #define WizardPanel "wizard.png"
@@ -71,7 +73,7 @@ Source: "..\PRIVACY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\vendor\README.md"; DestDir: "{app}\vendor"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#Name}"; Filename: "{app}\{#Program}"
+Name: "{autoprograms}\{#Name}"; Filename: "{app}\{#Program}"; AppUserModelID: "{#Aumid}"
 Name: "{autodesktop}\{#Name}"; Filename: "{app}\{#Program}"; Tasks: desktop
 
 [Registry]

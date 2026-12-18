@@ -10,14 +10,15 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+use windows::UI::Notifications::ToastNotification;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
     RegSetValueExW,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_NOSOUND, NIIF_USER, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
@@ -28,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use super::notify;
 use super::tray_menu::{MenuAction, MenuRow, TrayMenu};
 use super::{Preferences, dir, feed, install};
 use crate::paint::Glyph;
@@ -47,6 +49,7 @@ const CHECK_INTERVAL_MS: u32 = (CHECK_INTERVAL_SECS * 1000) as u32;
 const WM_TRAY: u32 = WM_APP + 10;
 const WM_CHECK_DONE: u32 = WM_APP + 11;
 const WM_MENU_ACTION: u32 = WM_APP + 12;
+const WM_TOAST_ACTIVATED: u32 = WM_APP + 13;
 const TIMER_CHECK: usize = 1;
 const TRAY_ID: u32 = 1;
 const MAX_TRAY_COMPUTERS: usize = 8;
@@ -100,41 +103,50 @@ impl KnownUpdate {
     }
 }
 
-/// Decides whether to show a Windows notification for `outcome`, deduplicating repeated hourly
-/// notifications for the same version unless the user triggered a manual check.
+/// Decides whether to show a Windows notification for `outcome`, deduplicating repeated
+/// notifications for the same `(version, is_ready)` state unless the user triggered a manual
+/// check. Transitioning from `Available` to `Ready` for the same version always notifies.
 fn should_notify(
     outcome: &CheckOutcome,
-    last_notified: &mut Option<String>,
+    last_notified: &mut Option<(String, bool)>,
     manual: bool,
-) -> Option<(String, String)> {
+) -> Option<(String, String, bool)> {
     match outcome {
         CheckOutcome::Ready { version } => {
-            if !manual && last_notified.as_deref() == Some(version.as_str()) {
+            if !manual
+                && last_notified
+                    .as_ref()
+                    .is_some_and(|(v, ready)| v == version && *ready)
+            {
                 return None;
             }
-            *last_notified = Some(version.clone());
+            *last_notified = Some((version.clone(), true));
             Some((
                 format!("{} {version} is ready to install", win::APP_NAME),
                 "Click to open Updates and restart to finish installing.".into(),
+                true,
             ))
         }
         CheckOutcome::Available { version } => {
-            if !manual && last_notified.as_deref() == Some(version.as_str()) {
+            if !manual && last_notified.as_ref().is_some_and(|(v, _)| v == version) {
                 return None;
             }
-            *last_notified = Some(version.clone());
+            *last_notified = Some((version.clone(), false));
             Some((
                 format!("{} {version} is available", win::APP_NAME),
                 "Click to open Updates and install the new version.".into(),
+                true,
             ))
         }
         CheckOutcome::UpToDate if manual => Some((
             format!("{} is up to date", win::APP_NAME),
             format!("You are running version {}.", feed::VERSION),
+            false,
         )),
         CheckOutcome::Failed(err) if manual => Some((
             format!("{} update check failed", win::APP_NAME),
             err.clone(),
+            false,
         )),
         _ => None,
     }
@@ -240,7 +252,8 @@ struct AgentState {
     manual_check: Cell<bool>,
     inbox: RefCell<Option<Receiver<CheckOutcome>>>,
     known: RefCell<KnownUpdate>,
-    last_notified: RefCell<Option<String>>,
+    last_notified: RefCell<Option<(String, bool)>>,
+    active_toasts: RefCell<Vec<ToastNotification>>,
     menu: Option<Box<TrayMenu>>,
     _lock: File,
 }
@@ -248,19 +261,21 @@ struct AgentState {
 impl AgentState {
     fn add_tray_icon(&self) {
         let mut nid = self.base_nid();
-        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
         nid.hIcon = self.icon;
         write_wide_buf(&mut nid.szTip, &self.tooltip_text());
         // SAFETY: `nid.cbSize` is initialized and `self.window` is valid on this thread.
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+                tracing::warn!("Shell_NotifyIconW(NIM_ADD) failed");
+            }
         }
     }
 
     fn update_tooltip(&self) {
         let mut nid = self.base_nid();
-        nid.uFlags = NIF_TIP | NIF_SHOWTIP;
+        nid.uFlags = NIF_TIP;
         write_wide_buf(&mut nid.szTip, &self.tooltip_text());
         // SAFETY: valid `NOTIFYICONDATAW` on the window's thread.
         unsafe {
@@ -268,17 +283,46 @@ impl AgentState {
         }
     }
 
-    fn show_notification(&self, title: &str, body: &str) {
+    fn show_notification(&self, title: &str, body: &str, open_updates: bool) {
+        let hwnd = self.window.0 as isize;
+        let on_activate = open_updates.then(|| -> Box<dyn Fn() + Send + Sync + 'static> {
+            Box::new(move || {
+                // SAFETY: posting to a closed window is a harmless no-op.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd as _)),
+                        WM_TOAST_ACTIVATED,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            })
+        });
+        let action_label = open_updates.then_some("Open Updates");
+        match notify::show_toast(title, body, action_label, on_activate) {
+            Ok(toast) => {
+                let mut active = self.active_toasts.borrow_mut();
+                if active.len() >= 4 {
+                    active.remove(0);
+                }
+                active.push(toast);
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "WinRT toast notification failed; falling back to tray balloon");
+            }
+        }
         let mut nid = self.base_nid();
-        nid.uFlags = NIF_INFO | NIF_TIP | NIF_SHOWTIP;
-        nid.dwInfoFlags = NIIF_USER | NIIF_NOSOUND;
-        nid.hBalloonIcon = self.icon;
+        nid.uFlags = NIF_INFO | NIF_TIP;
+        nid.dwInfoFlags = NIIF_INFO;
         write_wide_buf(&mut nid.szTip, &self.tooltip_text());
         write_wide_buf(&mut nid.szInfoTitle, title);
         write_wide_buf(&mut nid.szInfo, body);
         // SAFETY: valid `NOTIFYICONDATAW` on the window's thread.
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+            if !Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() {
+                tracing::warn!("Shell_NotifyIconW(NIM_MODIFY, NIF_INFO) fallback failed");
+            }
         }
     }
 
@@ -318,7 +362,8 @@ impl AgentState {
             if manual {
                 self.show_notification(
                     &format!("{} (Dev)", win::APP_NAME),
-                    "In-app GitHub updates are disabled in local dev builds.",
+                    "Windows notifications are working. GitHub updates are disabled in local Dev builds.",
+                    false,
                 );
             }
             return;
@@ -374,9 +419,9 @@ impl AgentState {
         }
         self.update_tooltip();
         let mut last = self.last_notified.borrow_mut();
-        if let Some((title, body)) = should_notify(&outcome, &mut last, manual) {
+        if let Some((title, body, open_updates)) = should_notify(&outcome, &mut last, manual) {
             drop(last);
-            self.show_notification(&title, &body);
+            self.show_notification(&title, &body, open_updates);
         }
     }
 
@@ -572,6 +617,8 @@ fn run_loop() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    notify::ensure_registered();
+
     let instance = win::instance();
     let class_name = window_class_name();
     let wc = WNDCLASSW {
@@ -617,6 +664,7 @@ fn run_loop() -> anyhow::Result<()> {
         inbox: RefCell::new(None),
         known: RefCell::new(KnownUpdate::None),
         last_notified: RefCell::new(None),
+        active_toasts: RefCell::new(Vec::new()),
         menu,
         _lock: lock,
     });
@@ -690,6 +738,10 @@ extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 state.on_menu_action();
                 return LRESULT(0);
             }
+            WM_TOAST_ACTIVATED => {
+                state.open_launcher(true);
+                return LRESULT(0);
+            }
             WM_CLOSE => {
                 // SAFETY: exits the GetMessageW loop so cleanup runs deterministically.
                 unsafe { PostQuitMessage(0) };
@@ -726,15 +778,23 @@ mod tests {
     }
 
     #[test]
-    fn deduplicates_notifications_per_version_unless_manual() {
+    fn deduplicates_notifications_per_version_unless_manual_or_promoted_to_ready() {
         let mut last = None;
         let avail = CheckOutcome::Available {
             version: "0.3.0".into(),
         };
         assert!(should_notify(&avail, &mut last, false).is_some());
-        assert_eq!(last.as_deref(), Some("0.3.0"));
-        // Same version on next hourly check stays quiet.
+        assert_eq!(last, Some(("0.3.0".into(), false)));
+        // Same Available version on next check stays quiet.
         assert!(should_notify(&avail, &mut last, false).is_none());
+        // Transitioning the same version from Available to Ready notifies!
+        let ready_same = CheckOutcome::Ready {
+            version: "0.3.0".into(),
+        };
+        assert!(should_notify(&ready_same, &mut last, false).is_some());
+        assert_eq!(last, Some(("0.3.0".into(), true)));
+        // Same Ready version stays quiet on subsequent automatic checks.
+        assert!(should_notify(&ready_same, &mut last, false).is_none());
         // Manual check still notifies.
         assert!(should_notify(&avail, &mut last, true).is_some());
         // Newer version notifies again.
@@ -742,7 +802,7 @@ mod tests {
             version: "0.3.1".into(),
         };
         assert!(should_notify(&newer, &mut last, false).is_some());
-        assert_eq!(last.as_deref(), Some("0.3.1"));
+        assert_eq!(last, Some(("0.3.1".into(), true)));
         // Up-to-date only notifies on manual check.
         assert!(should_notify(&CheckOutcome::UpToDate, &mut last, false).is_none());
         assert!(should_notify(&CheckOutcome::UpToDate, &mut last, true).is_some());
