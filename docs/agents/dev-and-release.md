@@ -20,14 +20,20 @@ Source SVGs live at `assets/rdp-rust.svg` (Release) and `assets/rdp-rust-dev.svg
 
 ## Release Process (`.github/workflows/release.yml` & `scripts/release.mjs`)
 
-- **Version stamping:**
+- **Default release flow (Nightly first, manual Stable promotion):**
+  - Always ship changes by pushing to `main` and triggering a **Nightly** release:
+    ```powershell
+    gh workflow run release.yml --ref main -f channel=nightly
+    ```
+  - Do **not** stamp/push plain `vX.Y.Z` Stable tags or run `channel=stable` unless the user explicitly asks. The user tests the Nightly build and promotes it to Stable manually via GitHub Actions (`channel=stable`), which promotes the exact latest Nightly commit.
+- **Hotfix / explicit version stamping (only when user explicitly requests Stable):**
   ```powershell
   node scripts/release.mjs stamp X.Y.Z
   mise exec -- python scripts/notices.py --check
   mise run test
   node --test scripts/release.test.mjs
   ```
-- **Tagging rules (CRITICAL):**
+- **Tagging rules (for explicit Stable hotfix tags):**
   - Pushing a plain `vX.Y.Z` tag triggers `release.yml` as `channel: stable`, **only if** the tagged commit is an ancestor of `origin/main` (`git merge-base --is-ancestor <ref> origin/main`).
   - Always push `main` to `origin` **before** pushing the `vX.Y.Z` tag.
 - **Published release assets:**
