@@ -13,8 +13,13 @@ plans/
 *.rdp
 *.log
 *.pfx
+*.p12
+*.pem
+*.cer
 *.key
 .env
+.env.*
+.impeccable/config.local.json
 /docs/reverse-engineering.md
 /docs/rdp-settings.csv
 /release-notes.txt
