@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Hsla, Window, rgb};
-use gpui_component::Theme;
+use gpui_component::{Theme, ThemeMode};
 use serde::{Deserialize, Serialize};
 
 use crate::win;
@@ -21,11 +21,28 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("neutral", "Neutral"),
 ];
 
+pub const MODES: &[(&str, &str)] = &[("system", "System"), ("dark", "Dark"), ("light", "Light")];
+
+/// Curated accent color swatches shown in Settings & Theme for one-click customization.
+pub const SWATCHES: &[(&str, &str, u32)] = &[
+    ("Sky Blue", "#38BDF8", 0x38BDF8),
+    ("Rust Orange", "#FF7A33", 0xFF7A33),
+    ("Emerald", "#34D399", 0x34D399),
+    ("Violet", "#A78BFA", 0xA78BFA),
+    ("Rose", "#FB7185", 0xFB7185),
+    ("Amber", "#FBBF24", 0xFBBF24),
+    ("Cyan", "#22D3EE", 0x22D3EE),
+    ("Indigo", "#818CF8", 0x818CF8),
+];
+
 /// Persisted theme configuration in `%APPDATA%\rdp-rust[-dev]\theme.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeConfig {
     #[serde(default = "default_preset")]
     pub preset: String,
+    /// Appearance mode override: `"system"`, `"dark"`, or `"light"`.
+    #[serde(default = "default_mode")]
+    pub mode: String,
     /// Optional custom `#RRGGBB` overrides for future/user-authored custom themes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
@@ -49,10 +66,15 @@ fn default_preset() -> String {
     "auto".into()
 }
 
+fn default_mode() -> String {
+    "system".into()
+}
+
 impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             preset: default_preset(),
+            mode: default_mode(),
             accent: None,
             accent_hover: None,
             accent_active: None,
@@ -176,9 +198,13 @@ impl Palette {
         let mut p = Self::for_preset(&config.preset, dark);
         if let Some(c) = config.accent.as_deref().and_then(parse_hex) {
             p.accent = c;
+            p.accent_hover = adjust_brightness(c, if dark { 1.16 } else { 0.88 });
+            p.accent_active = adjust_brightness(c, if dark { 0.86 } else { 0.76 });
+            p.on_accent = contrast_foreground(c);
             p.ring = c;
             p.progress = c;
             p.badge_bg = c;
+            p.badge_fg = p.on_accent;
             p.tint_primary = true;
         }
         if let Some(c) = config.accent_hover.as_deref().and_then(parse_hex) {
@@ -241,11 +267,31 @@ pub fn current(dark: bool) -> Palette {
     Palette::resolve(&load_config(), dark)
 }
 
-/// Syncs GPUI with Windows light/dark appearance and applies the active accent palette.
+/// Returns whether dark mode should be used given Windows' system appearance.
+pub fn effective_is_dark(system_dark: bool) -> bool {
+    match load_config().mode.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => system_dark,
+    }
+}
+
+/// Validates a `#RRGGBB` or `RRGGBB` hex color and returns its normalized `#RRGGBB` string.
+pub fn normalize_hex(text: &str) -> Option<String> {
+    parse_hex(text).map(|rgb| format!("#{rgb:06X}"))
+}
+
+/// Syncs GPUI with the configured appearance mode (System / Dark / Light) and applies the active
+/// accent palette.
 pub fn apply(window: Option<&mut Window>, cx: &mut App) {
-    Theme::sync_system_appearance(window, cx);
+    let config = load_config();
+    match config.mode.as_str() {
+        "dark" => Theme::change(ThemeMode::Dark, window, cx),
+        "light" => Theme::change(ThemeMode::Light, window, cx),
+        _ => Theme::sync_system_appearance(window, cx),
+    }
     let dark = Theme::global(cx).mode.is_dark();
-    let palette = current(dark);
+    let palette = Palette::resolve(&config, dark);
     if !palette.tint_primary {
         return;
     }
@@ -282,6 +328,23 @@ fn parse_hex(text: &str) -> Option<u32> {
         .flatten()
 }
 
+fn adjust_brightness(color: u32, factor: f32) -> u32 {
+    let scale = |shift: u32| -> u32 {
+        let ch = ((color >> shift) & 0xFF) as f32;
+        (ch * factor).round().clamp(0.0, 255.0) as u32
+    };
+    (scale(16) << 16) | (scale(8) << 8) | scale(0)
+}
+
+fn contrast_foreground(color: u32) -> u32 {
+    let r = ((color >> 16) & 0xFF) as f32;
+    let g = ((color >> 8) & 0xFF) as f32;
+    let b = (color & 0xFF) as f32;
+    // Perceived sRGB luminance threshold for crisp WCAG button text contrast.
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if luma >= 145.0 { 0x09090B } else { 0xFFFFFF }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,10 +377,17 @@ mod tests {
         let path = dir.join("theme.json");
         let cfg = ThemeConfig {
             preset: "emerald".into(),
+            mode: "dark".into(),
+            accent: Some("#22D3EE".into()),
             ..Default::default()
         };
         save_config_to(&path, &cfg).unwrap();
         assert_eq!(load_config_from(&path), cfg);
+        assert_eq!(normalize_hex("38bdf8").as_deref(), Some("#38BDF8"));
+        assert_eq!(normalize_hex("#ff7a33").as_deref(), Some("#FF7A33"));
+        assert_eq!(normalize_hex("bad"), None);
+        assert_eq!(contrast_foreground(0xFFFFFF), 0x09090B);
+        assert_eq!(contrast_foreground(0x0F172A), 0xFFFFFF);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
