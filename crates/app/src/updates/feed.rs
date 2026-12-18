@@ -5,11 +5,13 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs::File,
     io::{Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
 
@@ -149,13 +151,41 @@ fn copy_bounded(
     }
 }
 
-fn request(
-    endpoint: &str,
-    binary: bool,
-    limit: u64,
-    mut write: impl FnMut(&[u8]) -> Result<()>,
-) -> Result<()> {
-    let client = reqwest::blocking::Client::builder()
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedPage {
+    etag: String,
+    body: Vec<u8>,
+}
+
+#[derive(Default)]
+struct EtagCache {
+    entries: HashMap<String, CachedPage>,
+}
+
+impl EtagCache {
+    fn etag(&self, endpoint: &str) -> Option<String> {
+        self.entries.get(endpoint).map(|entry| entry.etag.clone())
+    }
+
+    fn body(&self, endpoint: &str) -> Option<Vec<u8>> {
+        self.entries.get(endpoint).map(|entry| entry.body.clone())
+    }
+
+    fn store(&mut self, endpoint: &str, etag: String, body: Vec<u8>) {
+        if !etag.is_empty() {
+            self.entries
+                .insert(endpoint.to_owned(), CachedPage { etag, body });
+        }
+    }
+}
+
+fn etag_cache() -> &'static Mutex<EtagCache> {
+    static CACHE: OnceLock<Mutex<EtagCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(EtagCache::default()))
+}
+
+fn build_client(limit: u64) -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder()
         .https_only(true)
         .user_agent(concat!("rdp-rust/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(12))
@@ -176,7 +206,16 @@ fn request(
                 attempt.stop()
             }
         }))
-        .build()?;
+        .build()?)
+}
+
+fn request(
+    endpoint: &str,
+    binary: bool,
+    limit: u64,
+    mut write: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    let client = build_client(limit)?;
     let response = client
         .get(format!("https://api.github.com/{endpoint}"))
         .header(
@@ -205,6 +244,69 @@ fn request(
         "Update exceeds the expected size"
     );
     copy_bounded(response, limit, &mut write)
+}
+
+/// Fetches a JSON GitHub API endpoint using `If-None-Match` so unchanged `304 Not Modified`
+/// responses reuse the cached payload and do not count against GitHub's 60 req/hr IP limit.
+fn bytes_cached(endpoint: &str, limit: u64) -> Result<Vec<u8>> {
+    let cached_etag = etag_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.etag(endpoint));
+    let client = build_client(limit)?;
+    let mut req = client
+        .get(format!("https://api.github.com/{endpoint}"))
+        .header("Accept", "application/vnd.github+json");
+    if let Some(etag) = cached_etag.as_deref() {
+        req = req.header("If-None-Match", etag);
+    }
+    let response = req
+        .send()
+        .context("Could not reach GitHub. Check your connection and try again")?;
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED
+        && let Some(body) = etag_cache()
+            .lock()
+            .ok()
+            .and_then(|cache| cache.body(endpoint))
+    {
+        return Ok(body);
+    }
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        if endpoint == INDEX || endpoint.ends_with("/latest") {
+            let mut data = Vec::new();
+            private_request(endpoint, false, limit, |buf| {
+                data.extend_from_slice(buf);
+                Ok(())
+            })?;
+            return Ok(data);
+        }
+        bail!("No published Stable version yet")
+    }
+    ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "GitHub returned HTTP {}. Try again later",
+        response.status().as_u16()
+    );
+    ensure!(
+        response.content_length().is_none_or(|n| n <= limit),
+        "Update exceeds the expected size"
+    );
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let mut data = Vec::new();
+    copy_bounded(response, limit, |buf| {
+        data.extend_from_slice(buf);
+        Ok(())
+    })?;
+    if let Some(etag) = etag
+        && let Ok(mut cache) = etag_cache().lock()
+    {
+        cache.store(endpoint, etag, data.clone());
+    }
+    Ok(data)
 }
 
 // Kill stalled downloads, including a CLI waiting indefinitely for authentication.
@@ -273,15 +375,14 @@ fn current() -> Version {
 pub fn check(channel: &str) -> Result<Option<Candidate>> {
     let mut releases = vec![];
     // Stable has its own endpoint so frequent nightlies cannot push it off the first page.
-    let page = bytes(INDEX, false, 8_000_000)?;
+    let page = bytes_cached(INDEX, 8_000_000)?;
     releases.extend(serde_json::from_slice::<Vec<Release>>(&page)?);
     if channel == "stable"
         && releases.len() == 30
         && !releases.iter().any(|r| !r.draft && !r.prerelease)
     {
-        releases.push(serde_json::from_slice(&bytes(
+        releases.push(serde_json::from_slice(&bytes_cached(
             "repos/dolimight/rdp-rust/releases/latest",
-            false,
             1024 * 1024,
         )?)?);
     }
@@ -463,5 +564,37 @@ mod tests {
             );
             m[key] = prev;
         }
+    }
+
+    #[test]
+    fn etag_cache_stores_and_updates_entries() {
+        let mut cache = EtagCache::default();
+        assert!(cache.etag(INDEX).is_none());
+        assert!(cache.body(INDEX).is_none());
+
+        cache.store(INDEX, String::new(), b"ignored".to_vec());
+        assert!(cache.etag(INDEX).is_none());
+
+        cache.store(
+            INDEX,
+            "W/\"v1\"".into(),
+            b"[{\"tag_name\":\"v0.2.4\"}]".to_vec(),
+        );
+        assert_eq!(cache.etag(INDEX).as_deref(), Some("W/\"v1\""));
+        assert_eq!(
+            cache.body(INDEX).as_deref(),
+            Some(&b"[{\"tag_name\":\"v0.2.4\"}]"[..])
+        );
+
+        cache.store(
+            INDEX,
+            "W/\"v2\"".into(),
+            b"[{\"tag_name\":\"v0.2.5\"}]".to_vec(),
+        );
+        assert_eq!(cache.etag(INDEX).as_deref(), Some("W/\"v2\""));
+        assert_eq!(
+            cache.body(INDEX).as_deref(),
+            Some(&b"[{\"tag_name\":\"v0.2.5\"}]"[..])
+        );
     }
 }

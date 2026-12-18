@@ -1,5 +1,5 @@
-//! Lightweight native Win32 background tray agent that checks for signed updates every hour and
-//! displays a Windows notification when an update is available or ready to install.
+//! Lightweight native Win32 background tray agent that checks for signed updates every 15 minutes
+//! and displays a Windows notification when an update is available or ready to install.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
@@ -36,8 +36,9 @@ use crate::win;
 pub const ARG_BACKGROUND: &str = "--background";
 pub const ARG_OPEN_UPDATES: &str = "--open-updates";
 
-/// Hourly background update check interval (1 hour).
-pub const CHECK_INTERVAL_SECS: u64 = 3600;
+/// Background update check interval (15 minutes; ETag 304 responses do not count against GitHub
+/// rate limits).
+pub const CHECK_INTERVAL_SECS: u64 = 900;
 const INITIAL_CHECK_DELAY_MS: u32 = 30_000;
 const CHECK_INTERVAL_MS: u32 = (CHECK_INTERVAL_SECS * 1000) as u32;
 
@@ -303,7 +304,7 @@ impl AgentState {
         match &*self.known.borrow() {
             KnownUpdate::Ready(v) => format!("{}: Update {v} ready to install", win::APP_NAME),
             KnownUpdate::Available(v) => format!("{}: Update {v} available", win::APP_NAME),
-            KnownUpdate::None => format!("{}: Checking for updates hourly", win::APP_NAME),
+            KnownUpdate::None => format!("{}: Checking for updates every 15 min", win::APP_NAME),
         }
     }
 
@@ -641,9 +642,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn checks_once_per_hour() {
-        assert_eq!(CHECK_INTERVAL_SECS, 3600);
-        assert_eq!(CHECK_INTERVAL_MS, 3_600_000);
+    fn checks_every_15_minutes() {
+        assert_eq!(CHECK_INTERVAL_SECS, 900);
+        assert_eq!(CHECK_INTERVAL_MS, 900_000);
     }
 
     #[test]

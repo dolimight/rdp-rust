@@ -3089,13 +3089,13 @@ impl Launcher {
 
         let prefs_card = section_card(
             "Preferences",
-            "Choose which release channel to track and whether to check hourly in the background",
+            "Choose which release channel to track and whether to check in the background",
             ui,
             v_flex()
                 .gap_3()
                 .child(
                     Switch::new("background-updates")
-                        .label("Run in background and notify hourly when updates are available")
+                        .label("Run in background and notify when updates are available (every 15 min)")
                         .checked(u.prefs.background_updates)
                         .disabled(disabled)
                         .on_change(cx.listener(|this, value: &bool, _, cx| {
