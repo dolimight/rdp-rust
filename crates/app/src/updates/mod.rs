@@ -1,9 +1,8 @@
 mod background;
 mod feed;
 mod install;
-mod tray_menu;
 use anyhow::Result;
-pub use background::{ARG_CONNECT_PROFILE, ARG_OPEN_UPDATES, run as run_background};
+pub use background::{ARG_OPEN_UPDATES, run as run_background};
 pub use feed::VERSION;
 pub use install::run_helper;
 use serde::{Deserialize, Serialize};

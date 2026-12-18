@@ -102,8 +102,7 @@ pub fn is_dark() -> bool {
             Some(&mut size),
         )
     };
-    let system_dark = result.is_ok() && light == 0;
-    crate::theme::effective_is_dark(system_dark)
+    result.is_ok() && light == 0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -160,14 +159,9 @@ pub enum Glyph {
     Pin = 0xE718,
     Unpin = 0xE77A,
     Keyboard = 0xE765,
-    Paste = 0xE77F,
     Camera = 0xE722,
     Refresh = 0xE72C,
     SmartSizing = 0xE9A6,
-    Computer = 0xE7F4,
-    Download = 0xE896,
-    Power = 0xE7E8,
-    OpenInNew = 0xE8A7,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

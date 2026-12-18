@@ -6557,7 +6557,7 @@ dependencies = [
 
 [[package]]
 name = "rdp-rust"
-version = "0.3.0"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "gpui",
@@ -6578,7 +6578,6 @@ dependencies = [
  "ironrdp-rdpei",
  "ironrdp-session",
  "ironrdp-tls",
- "png",
  "raw-window-handle",
  "rdp-rust-core",
  "reqwest 0.13.5",
@@ -6599,7 +6598,7 @@ dependencies = [
 
 [[package]]
 name = "rdp-rust-core"
-version = "0.3.0"
+version = "0.2.5"
 dependencies = [
  "sha2 0.10.9",
 ]

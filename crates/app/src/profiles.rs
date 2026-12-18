@@ -24,12 +24,6 @@ pub struct Profile {
     pub last_used: u64,
     #[serde(default)]
     pub badges: Vec<String>,
-    #[serde(default)]
-    pub pinned: bool,
-    #[serde(default)]
-    pub notes: String,
-    #[serde(default)]
-    pub mac_address: String,
 }
 
 impl Profile {
@@ -44,8 +38,6 @@ impl Profile {
             &self.address,
             &self.username,
             &self.gateway,
-            &self.notes,
-            &self.mac_address,
         ]
         .iter()
         .any(|field| field.to_ascii_lowercase().contains(&q))
@@ -154,9 +146,8 @@ impl ProfileStore {
         };
         let mut profiles: Vec<Profile> = serde_json::from_slice(&bytes).unwrap_or_default();
         profiles.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| b.last_used.cmp(&a.last_used))
+            b.last_used
+                .cmp(&a.last_used)
                 .then_with(|| {
                     a.group
                         .to_ascii_lowercase()
@@ -171,40 +162,11 @@ impl ProfileStore {
         profiles
     }
 
-    pub fn find(&self, id: &str) -> Option<Profile> {
-        self.list().into_iter().find(|p| p.id == id)
-    }
-
-    #[cfg(test)]
     pub fn save(
         &self,
         existing_id: Option<&str>,
         name: &str,
         group: &str,
-        settings: &Settings,
-    ) -> anyhow::Result<Profile> {
-        let existing = existing_id.and_then(|id| self.find(id));
-        let notes = existing
-            .as_ref()
-            .map(|p| p.notes.as_str())
-            .unwrap_or_default();
-        let mac = existing
-            .as_ref()
-            .map(|p| p.mac_address.as_str())
-            .unwrap_or_default();
-        let pinned = existing.as_ref().map(|p| p.pinned);
-        self.save_with_meta(existing_id, name, group, notes, mac, pinned, settings)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn save_with_meta(
-        &self,
-        existing_id: Option<&str>,
-        name: &str,
-        group: &str,
-        notes: &str,
-        mac_address: &str,
-        pinned: Option<bool>,
         settings: &Settings,
     ) -> anyhow::Result<Profile> {
         std::fs::create_dir_all(&self.dir)?;
@@ -218,9 +180,9 @@ impl ProfileStore {
             n => n.to_owned(),
         };
         let mut profiles = self.list();
-        let existing = existing_id.and_then(|id| profiles.iter().find(|p| p.id == id));
-        let existing_last_used = existing.map(|p| p.last_used);
-        let existing_pinned = existing.map(|p| p.pinned).unwrap_or(false);
+        let existing_last_used = existing_id
+            .and_then(|id| profiles.iter().find(|p| p.id == id))
+            .map(|p| p.last_used);
         let id = match existing_id {
             Some(id) if !id.is_empty() => id.to_owned(),
             _ => unique_id(&display_name, &profiles),
@@ -234,9 +196,6 @@ impl ProfileStore {
             gateway: settings.text("gatewayhostname").trim().to_owned(),
             last_used: existing_last_used.unwrap_or(0),
             badges: badges_from_settings(settings),
-            pinned: pinned.unwrap_or(existing_pinned),
-            notes: notes.trim().to_owned(),
-            mac_address: mac_address.trim().to_owned(),
         };
         atomic_write(&self.rdp_path(&id), &settings.file.to_bytes())?;
         if let Some(slot) = profiles.iter_mut().find(|p| p.id == id) {
@@ -248,18 +207,6 @@ impl ProfileStore {
         Ok(profile)
     }
 
-    pub fn toggle_pin(&self, id: &str) -> anyhow::Result<bool> {
-        let mut profiles = self.list();
-        let slot = profiles
-            .iter_mut()
-            .find(|p| p.id == id)
-            .context("Profile was not found")?;
-        slot.pinned = !slot.pinned;
-        let pinned = slot.pinned;
-        self.write_index(&profiles)?;
-        Ok(pinned)
-    }
-
     pub fn duplicate(&self, id: &str) -> anyhow::Result<Profile> {
         let profiles = self.list();
         let source = profiles
@@ -269,144 +216,7 @@ impl ProfileStore {
             .clone();
         let settings = self.load_settings(id)?;
         let copy_name = format!("{} (Copy)", source.name);
-        self.save_with_meta(
-            None,
-            &copy_name,
-            &source.group,
-            &source.notes,
-            &source.mac_address,
-            Some(false),
-            &settings,
-        )
-    }
-
-    /// Imports every valid `.rdp` file inside `folder` into `group` (defaulting to the folder's
-    /// name when `group` is blank). Returns the number of imported profiles.
-    pub fn import_rdp_folder(&self, folder: &Path, group: &str) -> anyhow::Result<usize> {
-        let mut paths = Vec::new();
-        for entry in std::fs::read_dir(folder)
-            .with_context(|| format!("{} cannot be read", folder.display()))?
-        {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_file()
-                && path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("rdp"))
-            {
-                paths.push(path);
-            }
-        }
-        paths.sort();
-        let default_group = if group.trim().is_empty() {
-            folder
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .trim()
-                .to_owned()
-        } else {
-            group.trim().to_owned()
-        };
-        let mut imported = 0usize;
-        for path in paths {
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            let Ok(mut file) = RdpFile::parse(&bytes) else {
-                continue;
-            };
-            file.remove("password 51");
-            let settings = Settings { file };
-            if settings.text("full address").trim().is_empty() {
-                continue;
-            }
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .trim();
-            if self
-                .save_with_meta(None, name, &default_group, "", "", Some(false), &settings)
-                .is_ok()
-            {
-                imported += 1;
-            }
-        }
-        Ok(imported)
-    }
-
-    /// Exports the saved computer library to a single portable JSON file (excluding passwords and
-    /// Windows Credential Manager secrets). Returns the number of exported profiles.
-    pub fn export_backup(&self, path: &Path) -> anyhow::Result<usize> {
-        let profiles = self.list();
-        let mut entries = Vec::with_capacity(profiles.len());
-        for profile in &profiles {
-            let Ok(mut settings) = self.load_settings(&profile.id) else {
-                continue;
-            };
-            settings.file.remove("password 51");
-            let rdp = decode_rdp_utf8(&settings.file);
-            entries.push(BackupProfile {
-                name: profile.name.clone(),
-                group: profile.group.clone(),
-                pinned: profile.pinned,
-                notes: profile.notes.clone(),
-                mac_address: profile.mac_address.clone(),
-                rdp,
-            });
-        }
-        let bundle = LibraryBackup {
-            version: BACKUP_VERSION,
-            profiles: entries,
-        };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let bytes = serde_json::to_vec_pretty(&bundle)?;
-        atomic_write(path, &bytes)?;
-        Ok(bundle.profiles.len())
-    }
-
-    /// Imports computers from a portable JSON backup created by [`Self::export_backup`].
-    /// Returns the number of imported profiles.
-    pub fn import_backup(&self, path: &Path) -> anyhow::Result<usize> {
-        let bytes =
-            std::fs::read(path).with_context(|| format!("{} cannot be read", path.display()))?;
-        let bundle: LibraryBackup = serde_json::from_slice(&bytes)
-            .with_context(|| format!("{} is not a valid library backup", path.display()))?;
-        anyhow::ensure!(
-            bundle.version == BACKUP_VERSION,
-            "Unsupported backup format version {}.",
-            bundle.version
-        );
-        let mut imported = 0usize;
-        for entry in bundle.profiles {
-            let Ok(mut file) = RdpFile::parse(entry.rdp.as_bytes()) else {
-                continue;
-            };
-            file.remove("password 51");
-            let settings = Settings { file };
-            if settings.text("full address").trim().is_empty() {
-                continue;
-            }
-            if self
-                .save_with_meta(
-                    None,
-                    &entry.name,
-                    &entry.group,
-                    &entry.notes,
-                    &entry.mac_address,
-                    Some(entry.pinned),
-                    &settings,
-                )
-                .is_ok()
-            {
-                imported += 1;
-            }
-        }
-        Ok(imported)
+        self.save(None, &copy_name, &source.group, &settings)
     }
 
     pub fn load_settings(&self, id: &str) -> anyhow::Result<Settings> {
@@ -450,52 +260,6 @@ impl ProfileStore {
         std::fs::create_dir_all(&self.dir)?;
         let bytes = serde_json::to_vec_pretty(profiles)?;
         atomic_write(&self.index_path(), &bytes)
-    }
-}
-
-const BACKUP_VERSION: u32 = 1;
-
-#[derive(Serialize, Deserialize)]
-struct LibraryBackup {
-    version: u32,
-    profiles: Vec<BackupProfile>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct BackupProfile {
-    name: String,
-    #[serde(default)]
-    group: String,
-    #[serde(default)]
-    pinned: bool,
-    #[serde(default)]
-    notes: String,
-    #[serde(default)]
-    mac_address: String,
-    rdp: String,
-}
-
-fn decode_rdp_utf8(file: &RdpFile) -> String {
-    let bytes = file.to_bytes();
-    match bytes.as_slice() {
-        [0xFF, 0xFE, body @ ..] if body.len() % 2 == 0 => {
-            let units: Vec<u16> = body
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                .collect();
-            String::from_utf16_lossy(&units)
-        }
-        [0xFE, 0xFF, body @ ..] if body.len() % 2 == 0 => {
-            let units: Vec<u16> = body
-                .chunks_exact(2)
-                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-                .collect();
-            String::from_utf16_lossy(&units)
-        }
-        _ => {
-            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-            String::from_utf8_lossy(body).into_owned()
-        }
     }
 }
 
@@ -592,85 +356,6 @@ mod tests {
         store.delete(&copy.id).unwrap();
         assert!(store.list().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn pins_notes_mac_folder_import_and_backup_roundtrip() {
-        let base =
-            std::env::temp_dir().join(format!("rdp-rust-profiles-ext-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let store = ProfileStore::new(base.join("store"));
-
-        let mut s1 = Settings::default();
-        s1.set_text("full address", "prod-db.internal");
-        s1.file.set(
-            "password 51",
-            rdp_rust_core::rdp_file::Value::Binary("DEADBEEF".into()),
-        );
-        let p1 = store
-            .save_with_meta(
-                None,
-                "Prod DB",
-                "Work",
-                "Needs VPN",
-                "AA:BB:CC:DD:EE:FF",
-                Some(false),
-                &s1,
-            )
-            .unwrap();
-        assert!(p1.matches("vpn"));
-        assert_eq!(p1.mac_address, "AA:BB:CC:DD:EE:FF");
-
-        let mut s2 = Settings::default();
-        s2.set_text("full address", "dev-box.local");
-        let p2 = store
-            .save_with_meta(None, "Dev Box", "Lab", "", "", Some(false), &s2)
-            .unwrap();
-        store.touch(&p2.id);
-        assert_eq!(store.list()[0].id, p2.id);
-
-        // Pinning Prod DB moves it above recently-used Dev Box.
-        assert!(store.toggle_pin(&p1.id).unwrap());
-        let listed = store.list();
-        assert_eq!(listed[0].id, p1.id);
-        assert!(listed[0].pinned);
-
-        // Export backup and verify password 51 is stripped.
-        let backup_path = base.join("library-backup.json");
-        assert_eq!(store.export_backup(&backup_path).unwrap(), 2);
-        let backup_text = std::fs::read_to_string(&backup_path).unwrap();
-        assert!(!backup_text.contains("DEADBEEF"));
-        assert!(!backup_text.contains("password 51"));
-
-        // Import backup into a fresh store.
-        let restored = ProfileStore::new(base.join("restored"));
-        assert_eq!(restored.import_backup(&backup_path).unwrap(), 2);
-        let restored_list = restored.list();
-        assert_eq!(restored_list[0].name, "Prod DB");
-        assert!(restored_list[0].pinned);
-        assert_eq!(restored_list[0].notes, "Needs VPN");
-        assert_eq!(restored_list[0].mac_address, "AA:BB:CC:DD:EE:FF");
-
-        // Bulk .rdp folder import.
-        let folder = base.join("ServerFarm");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(
-            folder.join("Web01.rdp"),
-            "full address:s:web01.local:3389\r\nusername:s:admin\r\n",
-        )
-        .unwrap();
-        std::fs::write(folder.join("Empty.rdp"), "screen mode id:i:2\r\n").unwrap();
-        std::fs::write(folder.join("notes.txt"), "ignored").unwrap();
-        assert_eq!(restored.import_rdp_folder(&folder, "").unwrap(), 1);
-        let web = restored
-            .list()
-            .into_iter()
-            .find(|p| p.name == "Web01")
-            .unwrap();
-        assert_eq!(web.group, "ServerFarm");
-        assert_eq!(web.address, "web01.local:3389");
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

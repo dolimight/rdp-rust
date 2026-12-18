@@ -4,13 +4,13 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, ensure};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
+use windows::Win32::System::Ole::CF_DIB;
 
 /// Builds a bottom-up 32-bpp Windows DIB (BITMAPINFOHEADER + BGRA pixel data) from `0x00RRGGBB`
 /// top-down pixels.
@@ -116,34 +116,6 @@ pub fn encode_thumbnail_bmp(
     encode_bmp(tw as u16, th as u16, &scaled)
 }
 
-/// Reads plain UTF-16 text (`CF_UNICODETEXT`) from the local Windows clipboard.
-pub fn read_clipboard_text(window: HWND) -> Option<String> {
-    // SAFETY: standard Win32 clipboard read lifecycle; global memory is unlocked before closing.
-    unsafe {
-        if OpenClipboard(Some(window)).is_err() {
-            return None;
-        }
-        let text = (|| -> Option<String> {
-            let handle = GetClipboardData(u32::from(CF_UNICODETEXT.0)).ok()?;
-            let global = HGLOBAL(handle.0);
-            let ptr = GlobalLock(global).cast::<u16>();
-            if ptr.is_null() {
-                return None;
-            }
-            let mut len = 0usize;
-            while *ptr.add(len) != 0 && len < 65_536 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts(ptr, len);
-            let text = String::from_utf16_lossy(slice);
-            let _ = GlobalUnlock(global);
-            Some(text)
-        })();
-        let _ = CloseClipboard();
-        text
-    }
-}
-
 /// Copies the remote desktop snapshot to the Windows clipboard as `CF_DIB`.
 pub fn copy_to_clipboard(
     window: HWND,
@@ -173,39 +145,14 @@ pub fn copy_to_clipboard(
     }
 }
 
-/// Builds a compressed `.png` file (RGB24) from `0x00RRGGBB` top-down pixels.
-pub fn encode_png(width: u16, height: u16, pixels: &[u32]) -> anyhow::Result<Vec<u8>> {
-    let (w, h) = (usize::from(width), usize::from(height));
-    ensure!(
-        w > 0 && h > 0 && pixels.len() >= w * h,
-        "Empty remote desktop"
-    );
-    let mut rgb = Vec::with_capacity(w * h * 3);
-    for &px in &pixels[..w * h] {
-        rgb.push(((px >> 16) & 0xFF) as u8);
-        rgb.push(((px >> 8) & 0xFF) as u8);
-        rgb.push((px & 0xFF) as u8);
-    }
-    let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, u32::from(width), u32::from(height));
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut writer = encoder.write_header().context("PNG header failed")?;
-        writer.write_image_data(&rgb).context("PNG encode failed")?;
-    }
-    Ok(out)
-}
-
-/// Saves a compressed `.png` screenshot into `%USERPROFILE%\Pictures\RDP Rust\`.
+/// Saves a `.bmp` screenshot into `%USERPROFILE%\Pictures\RDP Rust\`.
 pub fn save_to_pictures(
     host: &str,
     width: u16,
     height: u16,
     pixels: &[u32],
 ) -> anyhow::Result<PathBuf> {
-    let png_bytes = encode_png(width, height, pixels)?;
+    let bmp = encode_bmp(width, height, pixels)?;
     let base = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -225,8 +172,8 @@ pub fn save_to_pictures(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let path = folder.join(format!("{safe_host}-{stamp}.png"));
-    std::fs::write(&path, png_bytes)?;
+    let path = folder.join(format!("{safe_host}-{stamp}.bmp"));
+    std::fs::write(&path, bmp)?;
     Ok(path)
 }
 
@@ -262,21 +209,5 @@ mod tests {
         let w = i32::from_le_bytes(bmp[18..22].try_into().unwrap());
         let h = i32::from_le_bytes(bmp[22..26].try_into().unwrap());
         assert_eq!((w, h), (320, 180));
-    }
-
-    #[test]
-    fn encodes_valid_png() {
-        let pixels = [0x00FF0000, 0x0000FF00, 0x000000FF, 0x00FFFFFF];
-        let encoded = encode_png(2, 2, &pixels).unwrap();
-        assert_eq!(&encoded[..8], b"\x89PNG\r\n\x1a\n");
-        let decoder = png::Decoder::new(std::io::Cursor::new(&encoded));
-        let mut reader = decoder.read_info().unwrap();
-        let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut buf).unwrap();
-        assert_eq!((info.width, info.height), (2, 2));
-        assert_eq!(
-            &buf[..12],
-            &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]
-        );
     }
 }

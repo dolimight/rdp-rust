@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ironrdp_client::rdp::{AutoReconnectDecision, RdpInputEvent, RdpOutputEvent};
@@ -55,7 +54,7 @@ use crate::cursor;
 use crate::dialog::{self, Answer, Icon, Prompt};
 use crate::engine::{self, Display, Engine, Start};
 use crate::input::{
-    Button, Key, KeyAction, Keyboard, Mouse, ctrl_alt_delete, toggle_keys, type_text, unicode,
+    Button, Key, KeyAction, Keyboard, Mouse, ctrl_alt_delete, toggle_keys, unicode,
 };
 use crate::monitors;
 use crate::paint::Painter;
@@ -74,8 +73,6 @@ const WM_ROUTE: u32 = WM_APP + 1;
 /// Asks about a certificate. `LPARAM` points to a [`CertificateQuestion`].
 const WM_CERTIFICATE: u32 = WM_APP + 2;
 const WM_BAR: u32 = WM_APP + 3;
-/// Wake-on-LAN wait completed. `LPARAM` is the attempt it belongs to.
-const WM_WOL: u32 = WM_APP + 4;
 
 const TIMER_RESIZE: usize = 1;
 /// Draws while Windows runs its own message loop, such as during a resize.
@@ -85,7 +82,6 @@ const TIMER_NETWORK: usize = 4;
 
 const MENU_FULL_SCREEN: usize = 0x10;
 const MENU_CTRL_ALT_DEL: usize = 0x20;
-const MENU_TYPE_CLIPBOARD: usize = 0x28;
 const MENU_SCREENSHOT: usize = 0x30;
 const MENU_SMART_SIZING: usize = 0x40;
 const MENU_RECONNECT: usize = 0x50;
@@ -99,18 +95,11 @@ const MOVE_INTERVAL: Duration = Duration::from_millis(4);
 /// Environment variable passed by the launcher when starting a saved profile session so the
 /// session can capture a fresh thumbnail preview on disconnect.
 pub const PROFILE_ID_ENV: &str = "RDP_RUST_PROFILE_ID";
-/// Optional MAC address passed by the launcher/tray to send a Wake-on-LAN magic packet before
-/// connecting.
-pub const WOL_MAC_ENV: &str = "RDP_RUST_WOL_MAC";
 
 pub struct Options {
     pub settings: Settings,
     /// Keep nothing on this computer.
     pub public: bool,
-    /// Optional saved profile ID for thumbnail capture (falls back to `PROFILE_ID_ENV`).
-    pub profile_id: Option<String>,
-    /// Optional Wake-on-LAN MAC address (falls back to `WOL_MAC_ENV`).
-    pub wol_mac: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +135,6 @@ struct Session {
     finished: Cell<bool>,
 
     engine: RefCell<Option<Engine>>,
-    wol_cancel: RefCell<Option<Arc<AtomicBool>>>,
     computer_login: RefCell<Option<Known>>,
     gateway_login: RefCell<Option<Known>>,
     trust: RefCell<TrustStore>,
@@ -238,7 +226,6 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         phase: Cell::new(Phase::Connecting),
         finished: Cell::new(false),
         engine: RefCell::default(),
-        wol_cancel: RefCell::default(),
         computer_login: RefCell::default(),
         gateway_login: RefCell::default(),
         trust: RefCell::new(trust),
@@ -341,9 +328,6 @@ impl Session {
     }
 
     fn finish(&self) {
-        if let Some(cancel) = self.wol_cancel.borrow_mut().take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
         self.finished.set(true);
         // SAFETY: wakes the message loop, which may be waiting.
         let _ = unsafe { PostMessageW(Some(self.window), WM_NULL, WPARAM(0), LPARAM(0)) };
@@ -353,12 +337,7 @@ impl Session {
         if self.options.public {
             return;
         }
-        let profile_id = self
-            .options
-            .profile_id
-            .clone()
-            .or_else(|| std::env::var(PROFILE_ID_ENV).ok());
-        let Some(profile_id) = profile_id else {
+        let Ok(profile_id) = std::env::var(PROFILE_ID_ENV) else {
             return;
         };
         let profile_id = profile_id.trim();
@@ -387,9 +366,6 @@ impl Session {
     // ---- Connecting ----
 
     fn connect(&self) {
-        if let Some(cancel) = self.wol_cancel.borrow_mut().take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
         self.phase.set(Phase::Connecting);
         self.attempt.set(self.attempt.get() + 1);
         self.certificate_refused.set(false);
@@ -400,53 +376,6 @@ impl Session {
         self.sampled_at.set(Instant::now());
         self.stop_timer(TIMER_NETWORK);
         self.bar.set_network(Default::default());
-
-        let wol_mac = self
-            .options
-            .wol_mac
-            .as_deref()
-            .and_then(crate::wol::parse_mac)
-            .or_else(|| {
-                std::env::var(WOL_MAC_ENV)
-                    .ok()
-                    .and_then(|value| crate::wol::parse_mac(&value))
-            });
-        if let Some(mac) = wol_mac
-            && self.options.settings.gateway() != Gateway::Always
-        {
-            let cancel = Arc::new(AtomicBool::new(false));
-            *self.wol_cancel.borrow_mut() = Some(cancel.clone());
-            self.panel.show(
-                &format!("Waking {} via Wake-on-LAN…", self.target.host),
-                &["Cancel"],
-            );
-            let (host, port, window, attempt) = (
-                self.target.host.clone(),
-                self.target.port.unwrap_or(3389),
-                self.window.0 as isize,
-                self.attempt.get(),
-            );
-            std::thread::spawn(move || {
-                let awake =
-                    crate::wol::wake_and_wait(mac, &host, port, Duration::from_secs(45), &cancel);
-                if !cancel.load(Ordering::Relaxed) {
-                    // SAFETY: posting to a closed window is a harmless no-op.
-                    let _ = unsafe {
-                        PostMessageW(
-                            Some(HWND(window as _)),
-                            WM_WOL,
-                            WPARAM(usize::from(awake)),
-                            LPARAM(attempt),
-                        )
-                    };
-                }
-            });
-            return;
-        }
-        self.continue_connect();
-    }
-
-    fn continue_connect(&self) {
         self.panel
             .show(&format!("Connecting to {}…", self.target.host), &["Cancel"]);
         match self.options.settings.gateway() {
@@ -1018,31 +947,24 @@ impl Session {
                 menu,
                 2,
                 MF_BYPOSITION | MF_STRING,
-                MENU_TYPE_CLIPBOARD,
-                w!("Type clipboard as keystrokes"),
-            )?;
-            InsertMenuW(
-                menu,
-                3,
-                MF_BYPOSITION | MF_STRING,
                 MENU_SCREENSHOT,
                 w!("Copy screenshot"),
             )?;
             InsertMenuW(
                 menu,
-                4,
+                3,
                 MF_BYPOSITION | MF_STRING,
                 MENU_SMART_SIZING,
                 w!("Toggle smart sizing"),
             )?;
             InsertMenuW(
                 menu,
-                5,
+                4,
                 MF_BYPOSITION | MF_STRING,
                 MENU_RECONNECT,
                 w!("Reconnect"),
             )?;
-            InsertMenuW(menu, 6, MF_BYPOSITION | MF_SEPARATOR, 0, None)?;
+            InsertMenuW(menu, 5, MF_BYPOSITION | MF_SEPARATOR, 0, None)?;
 
             let dpi = GetDpiForWindow(self.window);
             let (_, work) = monitor_rects(self.window);
@@ -1176,7 +1098,6 @@ impl Session {
                     }
                 }
             }
-            Command::TypeClipboard => self.type_clipboard(),
             Command::Screenshot => self.take_screenshot(),
             Command::ToggleSmartSizing => {
                 let next = !self.smart_sizing.get();
@@ -1197,26 +1118,6 @@ impl Session {
             Command::FullScreen => self.set_full_screen(true),
             Command::Close => self.finish(),
         }
-    }
-
-    fn type_clipboard(&self) {
-        if self.phase.get() != Phase::Connected {
-            self.bar.flash_message("Not connected");
-            return;
-        }
-        let Some(text) = screenshot::read_clipboard_text(self.window) else {
-            self.bar.flash_message("Clipboard is empty");
-            return;
-        };
-        let events = type_text(&text);
-        if events.is_empty() {
-            self.bar.flash_message("Clipboard is empty");
-            return;
-        }
-        for event in events {
-            self.send(event);
-        }
-        self.bar.flash_message("Typed clipboard");
     }
 
     fn take_screenshot(&self) {
@@ -1634,12 +1535,6 @@ impl Session {
                     self.start(wparam.0 == 0);
                 }
             }
-            WM_WOL => {
-                if lparam.0 == self.attempt.get() && self.phase.get() == Phase::Connecting {
-                    self.wol_cancel.borrow_mut().take();
-                    self.continue_connect();
-                }
-            }
             WM_CERTIFICATE => {
                 // SAFETY: the sender waits for this answer, so the question is alive.
                 let question = unsafe { &*(lparam.0 as *const CertificateQuestion<'_>) };
@@ -1711,9 +1606,6 @@ impl Session {
             }
             WM_SYSCOMMAND if wparam.0 == MENU_CTRL_ALT_DEL => {
                 self.on_bar(Command::SendCtrlAltDel);
-            }
-            WM_SYSCOMMAND if wparam.0 == MENU_TYPE_CLIPBOARD => {
-                self.on_bar(Command::TypeClipboard);
             }
             WM_SYSCOMMAND if wparam.0 == MENU_SCREENSHOT => {
                 self.on_bar(Command::Screenshot);

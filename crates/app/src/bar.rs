@@ -33,7 +33,6 @@ use crate::win::{Class, attach, attached, create_window, detach, scale};
 #[repr(usize)]
 pub enum Command {
     SendCtrlAltDel,
-    TypeClipboard,
     Screenshot,
     ToggleSmartSizing,
     Reconnect,
@@ -47,7 +46,6 @@ impl Command {
     pub fn from_index(index: usize) -> Option<Self> {
         [
             Self::SendCtrlAltDel,
-            Self::TypeClipboard,
             Self::Screenshot,
             Self::ToggleSmartSizing,
             Self::Reconnect,
@@ -79,9 +77,8 @@ impl Item {
 }
 
 // Keep the same actions in the popup and the full bar.
-const ACTIONS: [Item; 9] = [
+const ACTIONS: [Item; 8] = [
     Item::Command(Command::SendCtrlAltDel),
-    Item::Command(Command::TypeClipboard),
     Item::Command(Command::Screenshot),
     Item::Command(Command::ToggleSmartSizing),
     Item::Command(Command::Reconnect),
@@ -216,7 +213,6 @@ fn tooltip_text(item: Item, place: Place, open: bool, smart_sizing: bool) -> Opt
             "Pin toolbar"
         }),
         Item::Command(Command::SendCtrlAltDel) => Some("Send Ctrl+Alt+Del (Ctrl+Alt+End)"),
-        Item::Command(Command::TypeClipboard) => Some("Type clipboard as keystrokes"),
         Item::Command(Command::Screenshot) => Some("Copy & save screenshot"),
         Item::Command(Command::ToggleSmartSizing) => Some(if smart_sizing {
             "Smart sizing: on"
@@ -833,7 +829,6 @@ impl Bar {
                     Item::Pin if place.pinned => Glyph::Unpin,
                     Item::Pin => Glyph::Pin,
                     Item::Command(Command::SendCtrlAltDel) => Glyph::Keyboard,
-                    Item::Command(Command::TypeClipboard) => Glyph::Paste,
                     Item::Command(Command::Screenshot) => Glyph::Camera,
                     Item::Command(Command::ToggleSmartSizing) => Glyph::SmartSizing,
                     Item::Command(Command::Reconnect) => Glyph::Refresh,
