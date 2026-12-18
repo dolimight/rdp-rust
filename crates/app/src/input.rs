@@ -21,6 +21,8 @@ pub const VK_NUMLOCK: u16 = 0x90;
 const CONTROL: u8 = 0x1D;
 const ALT: u8 = 0x38;
 const RIGHT_SHIFT: u8 = 0x36;
+const ENTER: u8 = 0x1C;
+const TAB: u8 = 0x0F;
 const END: u8 = 0x4F;
 const DELETE: u8 = 0x53;
 const PRINT_SCREEN: u8 = 0x37;
@@ -143,6 +145,34 @@ impl Keyboard {
 
 pub fn unicode(unit: u16) -> [FastPathInputEvent; 2] {
     [DOWN, RELEASE].map(|flags| FastPathInputEvent::UnicodeKeyboardEvent(flags, unit))
+}
+
+/// Translates clipboard text into remote keystrokes (Enter for newlines, Tab for tabs, and
+/// Unicode keyboard events for all other characters). Useful on Windows lock screens, UAC
+/// prompts, and Hyper-V consoles where clipboard redirection is blocked.
+pub fn type_text(text: &str) -> Vec<FastPathInputEvent> {
+    const MAX_CHARS: usize = 4096;
+    let mut events = Vec::new();
+    for ch in text.chars().take(MAX_CHARS) {
+        match ch {
+            '\r' => {}
+            '\n' => {
+                events.push(FastPathInputEvent::KeyboardEvent(DOWN, ENTER));
+                events.push(FastPathInputEvent::KeyboardEvent(RELEASE, ENTER));
+            }
+            '\t' => {
+                events.push(FastPathInputEvent::KeyboardEvent(DOWN, TAB));
+                events.push(FastPathInputEvent::KeyboardEvent(RELEASE, TAB));
+            }
+            other => {
+                let mut buf = [0u16; 2];
+                for unit in other.encode_utf16(&mut buf).iter().copied() {
+                    events.extend(unicode(unit));
+                }
+            }
+        }
+    }
+    events
 }
 
 /// Synthetic Ctrl+Alt+Delete sequence for the toolbar and system menu.
@@ -543,6 +573,28 @@ mod tests {
         };
         assert_eq!((event.x_position, event.y_position), (2, 2));
         assert_eq!(received[2], FastPathInputEvent::KeyboardEvent(RELEASE, 1));
+    }
+
+    #[test]
+    fn types_clipboard_text_with_enter_tab_and_unicode() {
+        let events = type_text("ab\r\nc\td");
+        assert_eq!(
+            events,
+            vec![
+                FastPathInputEvent::UnicodeKeyboardEvent(DOWN, b'a' as u16),
+                FastPathInputEvent::UnicodeKeyboardEvent(RELEASE, b'a' as u16),
+                FastPathInputEvent::UnicodeKeyboardEvent(DOWN, b'b' as u16),
+                FastPathInputEvent::UnicodeKeyboardEvent(RELEASE, b'b' as u16),
+                FastPathInputEvent::KeyboardEvent(DOWN, ENTER),
+                FastPathInputEvent::KeyboardEvent(RELEASE, ENTER),
+                FastPathInputEvent::UnicodeKeyboardEvent(DOWN, b'c' as u16),
+                FastPathInputEvent::UnicodeKeyboardEvent(RELEASE, b'c' as u16),
+                FastPathInputEvent::KeyboardEvent(DOWN, TAB),
+                FastPathInputEvent::KeyboardEvent(RELEASE, TAB),
+                FastPathInputEvent::UnicodeKeyboardEvent(DOWN, b'd' as u16),
+                FastPathInputEvent::UnicodeKeyboardEvent(RELEASE, b'd' as u16),
+            ]
+        );
     }
 }
 

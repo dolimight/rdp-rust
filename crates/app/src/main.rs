@@ -25,6 +25,7 @@ mod titlebar;
 mod updates;
 mod view;
 mod win;
+mod wol;
 
 use std::path::{Path, PathBuf};
 
@@ -49,17 +50,29 @@ fn main() {
         return;
     }
     let mut open_updates = false;
-    let args: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|arg| {
-            if arg == updates::ARG_OPEN_UPDATES {
-                open_updates = true;
-                false
-            } else {
-                true
-            }
-        })
-        .collect();
+    let mut connect_profile: Option<String> = None;
+    let mut raw_args = std::env::args().skip(1);
+    let mut args = Vec::new();
+    while let Some(arg) = raw_args.next() {
+        if arg == updates::ARG_OPEN_UPDATES {
+            open_updates = true;
+        } else if arg == updates::ARG_CONNECT_PROFILE {
+            connect_profile = raw_args.next();
+        } else {
+            args.push(arg);
+        }
+    }
+    if let Some(profile_id) = connect_profile {
+        if let Err(error) = run_profile(&profile_id) {
+            tracing::error!("{error:#}");
+            dialog::show_error(
+                None,
+                &format!("{} cannot continue.", win::APP_NAME),
+                &dialog::explain(&error),
+            );
+        }
+        return;
+    }
     let cli = match Cli::parse(args) {
         Ok(cli) if !cli.help => cli,
         Ok(_) => return usage(Icon::Information, "Command line"),
@@ -94,6 +107,8 @@ fn run(cli: &Cli, open_updates: bool) -> anyhow::Result<()> {
         return session::run(session::Options {
             settings,
             public: cli.public,
+            profile_id: None,
+            wol_mac: None,
         });
     }
     let mut settings = match file {
@@ -106,6 +121,23 @@ fn run(cli: &Cli, open_updates: bool) -> anyhow::Result<()> {
     cli.apply(&mut settings);
     launcher::run(settings, file.map(Path::to_owned), leader, open_updates);
     Ok(())
+}
+
+fn run_profile(profile_id: &str) -> anyhow::Result<()> {
+    let _leader = updates::register(true)?;
+    let store = profiles::ProfileStore::open_default();
+    let profile = store.find(profile_id);
+    let settings = store.load_settings(profile_id)?;
+    store.touch(profile_id);
+    let wol_mac = profile
+        .map(|p| p.mac_address)
+        .filter(|m| !m.trim().is_empty());
+    session::run(session::Options {
+        settings,
+        public: false,
+        profile_id: Some(profile_id.to_owned()),
+        wol_mac,
+    })
 }
 
 /// Where `mstsc` keeps its last settings, which are a good start before there are any here.

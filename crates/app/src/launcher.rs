@@ -48,21 +48,29 @@ gpui_kit_assets::icon_assets!(
         CircleX,
         Clock,
         Copy,
+        Download,
+        FolderInput,
         FolderOpen,
         Info,
         KeyRound,
         LayoutGrid,
         List,
         Monitor,
+        Moon,
         Pencil,
+        Pin,
+        PinOff,
         Play,
         Plus,
         RefreshCw,
         Search,
         Settings,
         Shield,
+        Sun,
+        SunMoon,
         Trash,
         TriangleAlert,
+        Upload,
         X,
         Zap,
     ]
@@ -541,6 +549,7 @@ enum Screen {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Filter {
     All,
+    Pinned,
     Recent,
     Group(String),
 }
@@ -549,6 +558,50 @@ enum Filter {
 enum ViewMode {
     Grid,
     List,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reachability {
+    Checking,
+    Online,
+    Offline,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+struct UiPrefs {
+    #[serde(default = "default_true")]
+    show_reachability: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            show_reachability: true,
+        }
+    }
+}
+
+impl UiPrefs {
+    fn path() -> PathBuf {
+        win::data_directory().join("ui.json")
+    }
+
+    fn load() -> Self {
+        std::fs::read(Self::path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(self) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(&self) {
+            let _ = std::fs::write(Self::path(), bytes);
+        }
+    }
 }
 
 /// What a control shows for a value. 4 is how mstsc writes "no gateway" into a file without one.
@@ -596,12 +649,17 @@ struct Launcher {
     profile_store: ProfileStore,
     profiles: Vec<Profile>,
     thumbnails: HashMap<String, Arc<Image>>,
+    reachability: HashMap<String, Reachability>,
+    reachability_seq: u64,
+    ui_prefs: UiPrefs,
     selected_profile_id: Option<String>,
     editing_profile_id: Option<String>,
     profile_query: String,
     profile_search: Entity<InputState>,
     profile_name: Entity<InputState>,
     profile_group: Entity<InputState>,
+    profile_notes: Entity<InputState>,
+    profile_mac: Entity<InputState>,
     quick_connect_open: bool,
     quick_connect_input: Entity<InputState>,
     local_drives: Vec<DriveInfo>,
@@ -609,6 +667,8 @@ struct Launcher {
     trusted_hosts: Vec<(String, String)>,
     approved_count: usize,
     theme_select: Entity<SelectState<Vec<ThemePresetItem>>>,
+    theme_hex_input: Entity<InputState>,
+    library_status: Option<SharedString>,
     page: usize,
     problem: Option<SharedString>,
     computer: Entity<InputState>,
@@ -714,11 +774,14 @@ impl Launcher {
         let selected_profile_id = profiles.first().map(|p| p.id.clone());
 
         let profile_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search computers, hosts, users…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search computers, hosts, notes…"));
         let profile_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Studio Workstation"));
         let profile_group =
             cx.new(|cx| InputState::new(window, cx).placeholder("Work, Home Lab, Servers…"));
+        let profile_notes =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Optional note, e.g. Needs VPN"));
+        let profile_mac = cx.new(|cx| InputState::new(window, cx).placeholder("AA:BB:CC:DD:EE:FF"));
         let quick_connect_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("computer:3389 or hostname")
@@ -746,7 +809,7 @@ impl Launcher {
                 }
             },
         ));
-        for field in [&profile_name, &profile_group] {
+        for field in [&profile_name, &profile_group, &profile_notes, &profile_mac] {
             aux_subscriptions.push(cx.subscribe_in(field, window, |launcher, _, event, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     launcher.save_editor_profile(cx);
@@ -757,12 +820,27 @@ impl Launcher {
             cx.observe_window_activation(window, |launcher, window, cx| {
                 if window.is_window_active() && launcher.screen == Screen::Home {
                     launcher.reload_profiles();
+                    launcher.probe_reachability(cx);
                     cx.notify();
                 }
             }),
         );
 
         let theme_cfg = crate::theme::load_config();
+        let theme_hex_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("#38BDF8")
+                .default_value(theme_cfg.accent.clone().unwrap_or_default())
+        });
+        aux_subscriptions.push(cx.subscribe_in(
+            &theme_hex_input,
+            window,
+            |launcher, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    launcher.apply_custom_accent_hex(window, cx);
+                }
+            },
+        ));
         let theme_items: Vec<ThemePresetItem> = crate::theme::PRESETS
             .iter()
             .map(|&(id, label)| ThemePresetItem { id, label })
@@ -776,13 +854,20 @@ impl Launcher {
         aux_subscriptions.push(cx.subscribe_in(
             &theme_select,
             window,
-            |_, _, event: &SelectEvent<Vec<ThemePresetItem>>, window, cx| {
+            |launcher, _, event: &SelectEvent<Vec<ThemePresetItem>>, window, cx| {
                 let SelectEvent::Confirm(Some(preset)) = event else {
                     return;
                 };
                 let mut cfg = crate::theme::load_config();
                 cfg.preset = (*preset).to_owned();
+                cfg.accent = None;
+                cfg.accent_hover = None;
+                cfg.accent_active = None;
+                cfg.on_accent = None;
                 let _ = crate::theme::save_config(&cfg);
+                launcher
+                    .theme_hex_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
                 crate::theme::apply(Some(window), cx);
                 cx.notify();
             },
@@ -803,12 +888,17 @@ impl Launcher {
             profile_store,
             profiles,
             thumbnails: HashMap::new(),
+            reachability: HashMap::new(),
+            reachability_seq: 0,
+            ui_prefs: UiPrefs::load(),
             selected_profile_id,
             editing_profile_id: None,
             profile_query: String::new(),
             profile_search,
             profile_name,
             profile_group,
+            profile_notes,
+            profile_mac,
             quick_connect_open: false,
             quick_connect_input,
             local_drives: crate::drives::list_drives(),
@@ -816,6 +906,8 @@ impl Launcher {
             trusted_hosts: Vec::new(),
             approved_count: 0,
             theme_select,
+            theme_hex_input,
+            library_status: None,
             page: 0,
             problem: None,
             computer: cx.new(|cx| InputState::new(window, cx)),
@@ -827,6 +919,9 @@ impl Launcher {
         launcher.reload_thumbnails();
         launcher.refresh_security_data();
         launcher.fill(window, cx);
+        if launcher.screen == Screen::Home {
+            launcher.probe_reachability(cx);
+        }
         if launcher.screen == Screen::Editor {
             launcher
                 .computer
@@ -870,6 +965,7 @@ impl Launcher {
             .filter(|profile| {
                 let matches_filter = match &self.filter {
                     Filter::All => true,
+                    Filter::Pinned => profile.pinned,
                     Filter::Recent => profile.last_used > 0,
                     Filter::Group(g) => profile.group.eq_ignore_ascii_case(g),
                 };
@@ -877,6 +973,246 @@ impl Launcher {
             })
             .cloned()
             .collect()
+    }
+
+    fn probe_reachability(&mut self, cx: &mut Context<Self>) {
+        if !self.ui_prefs.show_reachability || self.profiles.is_empty() {
+            self.reachability.clear();
+            return;
+        }
+        self.reachability_seq = self.reachability_seq.wrapping_add(1);
+        let seq = self.reachability_seq;
+        let targets: Vec<(String, String, u16)> = self
+            .profiles
+            .iter()
+            .filter_map(|p| {
+                let raw = if !p.gateway.trim().is_empty() && p.badges.iter().any(|b| b == "Gateway")
+                {
+                    p.gateway.as_str()
+                } else {
+                    p.address.as_str()
+                };
+                let parsed = Address::parse(raw)?;
+                let default_port =
+                    if !p.gateway.trim().is_empty() && p.badges.iter().any(|b| b == "Gateway") {
+                        443
+                    } else {
+                        3389
+                    };
+                Some((
+                    p.id.clone(),
+                    parsed.host,
+                    parsed.port.unwrap_or(default_port),
+                ))
+            })
+            .collect();
+        for (id, _, _) in &targets {
+            self.reachability
+                .entry(id.clone())
+                .or_insert(Reachability::Checking);
+        }
+        for (id, host, port) in targets {
+            cx.spawn(async move |launcher, cx| {
+                let online = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::wol::is_port_reachable(&host, port, Duration::from_millis(650))
+                    })
+                    .await;
+                let _ = launcher.update(cx, |this, cx| {
+                    if this.reachability_seq == seq && this.ui_prefs.show_reachability {
+                        this.reachability.insert(
+                            id,
+                            if online {
+                                Reachability::Online
+                            } else {
+                                Reachability::Offline
+                            },
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn toggle_pin_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        match self.profile_store.toggle_pin(id) {
+            Ok(_) => {
+                self.problem = None;
+                self.reload_profiles();
+                cx.notify();
+            }
+            Err(error) => {
+                self.problem = Some(crate::dialog::explain(&error).into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn set_theme_mode(&mut self, mode: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut cfg = crate::theme::load_config();
+        cfg.mode = mode.to_owned();
+        let _ = crate::theme::save_config(&cfg);
+        crate::theme::apply(Some(window), cx);
+        cx.notify();
+    }
+
+    fn select_accent_swatch(&mut self, hex: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut cfg = crate::theme::load_config();
+        cfg.accent = Some(hex.to_owned());
+        cfg.accent_hover = None;
+        cfg.accent_active = None;
+        cfg.on_accent = None;
+        let _ = crate::theme::save_config(&cfg);
+        self.theme_hex_input
+            .update(cx, |input, cx| input.set_value(hex.to_owned(), window, cx));
+        self.problem = None;
+        crate::theme::apply(Some(window), cx);
+        cx.notify();
+    }
+
+    fn apply_custom_accent_hex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.theme_hex_input.read(cx).value().to_string();
+        if raw.trim().is_empty() {
+            self.reset_custom_accent(window, cx);
+            return;
+        }
+        let Some(hex) = crate::theme::normalize_hex(&raw) else {
+            self.problem = Some("Enter a 6-digit hex color such as #38BDF8.".into());
+            cx.notify();
+            return;
+        };
+        self.select_accent_swatch(&hex, window, cx);
+    }
+
+    fn reset_custom_accent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut cfg = crate::theme::load_config();
+        cfg.accent = None;
+        cfg.accent_hover = None;
+        cfg.accent_active = None;
+        cfg.on_accent = None;
+        let _ = crate::theme::save_config(&cfg);
+        self.theme_hex_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.problem = None;
+        crate::theme::apply(Some(window), cx);
+        cx.notify();
+    }
+
+    fn import_rdp_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select a folder of .rdp files".into()),
+        });
+        cx.spawn_in(window, async move |launcher, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(folder) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = launcher.update(cx, |launcher, cx| {
+                match launcher.profile_store.import_rdp_folder(&folder, "") {
+                    Ok(count) => {
+                        let group = folder
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Imported");
+                        launcher.reload_profiles();
+                        launcher.probe_reachability(cx);
+                        launcher.problem = None;
+                        launcher.library_status = Some(if count == 0 {
+                            "No valid .rdp files were found in that folder.".into()
+                        } else {
+                            format!(
+                                "Imported {count} {} into group \"{group}\".",
+                                if count == 1 { "computer" } else { "computers" }
+                            )
+                            .into()
+                        });
+                    }
+                    Err(error) => {
+                        launcher.problem = Some(crate::dialog::explain(&error).into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_library_backup(&mut self, cx: &mut Context<Self>) {
+        let folder = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
+        let chosen = cx.prompt_for_new_path(&folder, Some("rdp-rust-library.json"));
+        cx.spawn(async move |launcher, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let _ = launcher.update(cx, |launcher, cx| {
+                match launcher.profile_store.export_backup(&path) {
+                    Ok(count) => {
+                        launcher.problem = None;
+                        launcher.library_status = Some(
+                            format!(
+                                "Exported {count} {} to {} (passwords excluded).",
+                                if count == 1 { "computer" } else { "computers" },
+                                path.file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| path.display().to_string()),
+                            )
+                            .into(),
+                        );
+                    }
+                    Err(error) => {
+                        launcher.problem = Some(crate::dialog::explain(&error).into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_library_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select an RDP Rust library backup (.json)".into()),
+        });
+        cx.spawn_in(window, async move |launcher, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = launcher.update(cx, |launcher, cx| {
+                match launcher.profile_store.import_backup(&path) {
+                    Ok(count) => {
+                        launcher.reload_profiles();
+                        launcher.probe_reachability(cx);
+                        launcher.problem = None;
+                        launcher.library_status = Some(
+                            format!(
+                                "Imported {count} {} from backup.",
+                                if count == 1 { "computer" } else { "computers" }
+                            )
+                            .into(),
+                        );
+                    }
+                    Err(error) => {
+                        launcher.problem = Some(crate::dialog::explain(&error).into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn ensure_selection_visible(&mut self) {
@@ -908,6 +1244,7 @@ impl Launcher {
         self.reload_profiles();
         if changed {
             self.bump_nav();
+            self.probe_reachability(cx);
         }
         window.focus(&self.home_focus, cx);
         cx.notify();
@@ -949,6 +1286,10 @@ impl Launcher {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.profile_group
             .update(cx, |input, cx| input.set_value(default_group, window, cx));
+        self.profile_notes
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.profile_mac
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.screen = Screen::Editor;
         self.bump_nav();
         self.fill(window, cx);
@@ -974,6 +1315,11 @@ impl Launcher {
                     .update(cx, |input, cx| input.set_value(profile.name, window, cx));
                 self.profile_group
                     .update(cx, |input, cx| input.set_value(profile.group, window, cx));
+                self.profile_notes
+                    .update(cx, |input, cx| input.set_value(profile.notes, window, cx));
+                self.profile_mac.update(cx, |input, cx| {
+                    input.set_value(profile.mac_address, window, cx)
+                });
                 self.screen = Screen::Editor;
                 self.bump_nav();
                 self.fill(window, cx);
@@ -989,10 +1335,25 @@ impl Launcher {
     fn save_editor_profile(&mut self, cx: &mut Context<Self>) -> Option<Profile> {
         let name = self.profile_name.read(cx).value().to_string();
         let group = self.profile_group.read(cx).value().to_string();
-        match self.profile_store.save(
+        let notes = self.profile_notes.read(cx).value().to_string();
+        let mac_raw = self.profile_mac.read(cx).value().trim().to_owned();
+        let mac = if mac_raw.is_empty() {
+            String::new()
+        } else if let Some(parsed) = crate::wol::parse_mac(&mac_raw) {
+            crate::wol::format_mac(parsed)
+        } else {
+            self.problem =
+                Some("Enter a valid Wake-on-LAN MAC address such as AA:BB:CC:DD:EE:FF.".into());
+            cx.notify();
+            return None;
+        };
+        match self.profile_store.save_with_meta(
             self.editing_profile_id.as_deref(),
             &name,
             &group,
+            &notes,
+            &mac,
+            None,
             &self.settings,
         ) {
             Ok(saved) => {
@@ -1319,8 +1680,20 @@ impl Launcher {
         command.arg(&path);
         if let Some(id) = profile_id {
             command.env(crate::session::PROFILE_ID_ENV, id);
+            if let Some(mac) = self
+                .profiles
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.mac_address.trim())
+                .filter(|mac| !mac.is_empty())
+            {
+                command.env(crate::session::WOL_MAC_ENV, mac);
+            } else {
+                command.env_remove(crate::session::WOL_MAC_ENV);
+            }
         } else {
             command.env_remove(crate::session::PROFILE_ID_ENV);
+            command.env_remove(crate::session::WOL_MAC_ENV);
         }
         command.spawn().context("The session did not start")?;
         if let Some(id) = profile_id {
@@ -1392,6 +1765,12 @@ impl Launcher {
                         launcher
                             .profile_group
                             .update(cx, |input, cx| input.set_value("", window, cx));
+                        launcher
+                            .profile_notes
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        launcher
+                            .profile_mac
+                            .update(cx, |input, cx| input.set_value("", window, cx));
                         launcher.screen = Screen::Editor;
                         launcher.bump_nav();
                         launcher.fill(window, cx);
@@ -1453,6 +1832,7 @@ impl Launcher {
 
     fn render_sidebar(&self, ui: UiPalette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let all_count = self.profiles.len();
+        let pinned_count = self.profiles.iter().filter(|p| p.pinned).count();
         let recent_count = self.profiles.iter().filter(|p| p.last_used > 0).count();
         let groups = group_counts(&self.profiles);
 
@@ -1547,6 +1927,17 @@ impl Launcher {
                 on_home && self.filter == Filter::All,
                 Box::new(|launcher, window, cx| {
                     launcher.navigate_home(Filter::All, window, cx);
+                }),
+            ))
+            .child(nav_row(
+                "nav-pinned".into(),
+                Some("icons/pin.svg"),
+                None,
+                "Pinned".into(),
+                Some(pinned_count),
+                on_home && self.filter == Filter::Pinned,
+                Box::new(|launcher, window, cx| {
+                    launcher.navigate_home(Filter::Pinned, window, cx);
                 }),
             ))
             .child(nav_row(
@@ -1653,6 +2044,10 @@ impl Launcher {
                 "Saved Computers".to_owned(),
                 "Double-click any computer to start a remote session".to_owned(),
             ),
+            Filter::Pinned => (
+                "Pinned Computers".to_owned(),
+                "Your favorite machines kept at the top of Home and the system tray".to_owned(),
+            ),
             Filter::Recent => (
                 "Recent Computers".to_owned(),
                 "Your most recently connected saved computers".to_owned(),
@@ -1719,6 +2114,21 @@ impl Launcher {
                         )
                         .cleanable(true),
                 ),
+            )
+            .when(
+                self.ui_prefs.show_reachability && !self.profiles.is_empty(),
+                |row| {
+                    row.child(
+                        Button::new("refresh-reachability")
+                            .small()
+                            .icon(UiIcon::default().path("icons/refresh-cw.svg"))
+                            .on_click(cx.listener(|launcher, _, _, cx| {
+                                launcher.reachability.clear();
+                                launcher.probe_reachability(cx);
+                                cx.notify();
+                            })),
+                    )
+                },
             )
             .child(self.render_view_toggle(ui, cx));
 
@@ -2077,10 +2487,17 @@ impl Launcher {
         let card_group: SharedString = format!("pc-card-{index}").into();
 
         let id_click = profile.id.clone();
+        let id_pin = profile.id.clone();
         let id_play = profile.id.clone();
         let id_edit = profile.id.clone();
         let id_dup = profile.id.clone();
         let id_del = profile.id.clone();
+        let is_pinned = profile.pinned;
+        let reach = self
+            .ui_prefs
+            .show_reachability
+            .then(|| self.reachability.get(&profile.id).copied())
+            .flatten();
 
         let badges: Vec<String> = profile.badges.iter().take(2).cloned().collect();
         let user_text = if profile.username.is_empty() {
@@ -2160,6 +2577,20 @@ impl Launcher {
                     .group_hover(card_group.clone(), |style| style.opacity(1.0))
             })
             .child(card_icon_btn(
+                ("card-pin", index),
+                if is_pinned {
+                    "icons/pin-off.svg"
+                } else {
+                    "icons/pin.svg"
+                },
+                ui.accent_u32,
+                ui.on_accent_u32,
+                cx.listener(move |launcher, _, _, cx| {
+                    cx.stop_propagation();
+                    launcher.toggle_pin_profile(&id_pin, cx);
+                }),
+            ))
+            .child(card_icon_btn(
                 ("card-play", index),
                 "icons/play.svg",
                 ui.accent_u32,
@@ -2224,6 +2655,28 @@ impl Launcher {
             .when(!self.thumbnails.contains_key(&profile.id), |box_el| {
                 box_el.child(fallback_monitor)
             })
+            .when(is_pinned, |box_el| {
+                box_el.child(
+                    div()
+                        .absolute()
+                        .top(px(6.))
+                        .left(px(6.))
+                        .size(px(22.))
+                        .rounded(px(5.))
+                        .bg(rgba(0x09090BD6))
+                        .border_1()
+                        .border_color(ui.accent_border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            UiIcon::default()
+                                .path("icons/pin.svg")
+                                .size(px(11.))
+                                .text_color(ui.accent),
+                        ),
+                )
+            })
             .child(action_bar)
             .when(!badges.is_empty(), |box_el| {
                 box_el.child(
@@ -2282,11 +2735,19 @@ impl Launcher {
                     .py_2p5()
                     .gap(px(2.))
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(profile.name.clone()),
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .when_some(reach, |row, status| row.child(reachability_dot(status, ui)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(profile.name.clone()),
+                            ),
                     )
                     .child(
                         div()
@@ -2296,6 +2757,15 @@ impl Launcher {
                             .truncate()
                             .child(profile.address.clone()),
                     )
+                    .when(!profile.notes.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(ui.muted.opacity(0.9))
+                                .truncate()
+                                .child(profile.notes.clone()),
+                        )
+                    })
                     .child(
                         h_flex()
                             .pt_1p5()
@@ -2323,9 +2793,16 @@ impl Launcher {
         let thumb = self.thumbnails.get(&profile.id).cloned();
 
         let id_click = profile.id.clone();
+        let id_pin = profile.id.clone();
         let id_play = profile.id.clone();
         let id_edit = profile.id.clone();
         let id_del = profile.id.clone();
+        let is_pinned = profile.pinned;
+        let reach = self
+            .ui_prefs
+            .show_reachability
+            .then(|| self.reachability.get(&profile.id).copied())
+            .flatten();
 
         h_flex()
             .id(("pc-row", index))
@@ -2392,6 +2869,7 @@ impl Launcher {
                         h_flex()
                             .gap_2()
                             .items_center()
+                            .when_some(reach, |row, status| row.child(reachability_dot(status, ui)))
                             .child(
                                 div()
                                     .text_sm()
@@ -2415,12 +2893,26 @@ impl Launcher {
                             }),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .font_family(mono)
-                            .text_color(ui.muted)
-                            .truncate()
-                            .child(profile.address.clone()),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(mono)
+                                    .text_color(ui.muted)
+                                    .truncate()
+                                    .child(profile.address.clone()),
+                            )
+                            .when(!profile.notes.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(ui.muted.opacity(0.85))
+                                        .truncate()
+                                        .child(format!("- {}", profile.notes)),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -2444,6 +2936,24 @@ impl Launcher {
                 h_flex()
                     .gap_1p5()
                     .flex_none()
+                    .child(
+                        Button::new(("row-pin", index))
+                            .xsmall()
+                            .ghost()
+                            .icon(
+                                UiIcon::default()
+                                    .path(if is_pinned {
+                                        "icons/pin-off.svg"
+                                    } else {
+                                        "icons/pin.svg"
+                                    })
+                                    .text_color(if is_pinned { ui.accent } else { ui.muted }),
+                            )
+                            .on_click(cx.listener(move |launcher, _, _, cx| {
+                                cx.stop_propagation();
+                                launcher.toggle_pin_profile(&id_pin, cx);
+                            })),
+                    )
                     .child(
                         Button::new(("row-edit", index))
                             .xsmall()
@@ -2553,41 +3063,70 @@ impl Launcher {
             ui,
         );
 
-        let identity_card = h_flex()
+        let identity_card = v_flex()
             .p_3p5()
-            .gap_3()
+            .gap_2p5()
             .rounded_lg()
             .bg(ui.card)
             .border_1()
             .border_color(ui.border_strong)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
+                h_flex()
+                    .gap_3()
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(ui.muted)
-                            .child("Computer address"),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ui.muted)
+                                    .child("Computer address"),
+                            )
+                            .child(Input::new(&self.computer)),
                     )
-                    .child(Input::new(&self.computer)),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().text_xs().text_color(ui.muted).child("Display name"))
+                            .child(Input::new(&self.profile_name)),
+                    )
+                    .child(
+                        v_flex()
+                            .w(px(148.))
+                            .flex_none()
+                            .gap_1()
+                            .child(div().text_xs().text_color(ui.muted).child("Group"))
+                            .child(Input::new(&self.profile_group)),
+                    ),
             )
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(div().text_xs().text_color(ui.muted).child("Display name"))
-                    .child(Input::new(&self.profile_name)),
-            )
-            .child(
-                v_flex()
-                    .w(px(148.))
-                    .flex_none()
-                    .gap_1()
-                    .child(div().text_xs().text_color(ui.muted).child("Group"))
-                    .child(Input::new(&self.profile_group)),
+                h_flex()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().text_xs().text_color(ui.muted).child("Notes"))
+                            .child(Input::new(&self.profile_notes).small()),
+                    )
+                    .child(
+                        v_flex()
+                            .w(px(210.))
+                            .flex_none()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ui.muted)
+                                    .child("Wake-on-LAN MAC"),
+                            )
+                            .child(Input::new(&self.profile_mac).small()),
+                    ),
             )
             .reveal(("editor-id", self.nav_seq), 5., 140);
 
@@ -2733,21 +3272,118 @@ impl Launcher {
 
     fn render_settings_pane(&self, ui: UiPalette, cx: &mut Context<Self>) -> AnyElement {
         let mono = cx.theme().mono_font_family.clone();
+        let theme_cfg = crate::theme::load_config();
+        let active_mode = theme_cfg.mode.clone();
+        let active_custom_hex = theme_cfg.accent.clone();
+
         let header = workspace_header(
             None,
             "Settings & Security".to_owned(),
-            "Customize the app theme and manage saved logins, certificates, and approvals"
+            "Customize theme, manage your library, and review saved logins and certificates"
                 .to_owned(),
             div().into_any_element(),
             ui,
         );
 
+        let problem = self.problem.clone().map(|problem| {
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(cx.theme().danger.opacity(0.12))
+                .border_1()
+                .border_color(cx.theme().danger.opacity(0.35))
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(problem)
+                .reveal("settings-problem", 3., 130)
+        });
+
+        let mode_segment = h_flex()
+            .h(px(32.))
+            .p(px(2.))
+            .gap(px(2.))
+            .items_center()
+            .rounded_md()
+            .bg(ui.inset)
+            .border_1()
+            .border_color(ui.border_strong)
+            .children(
+                crate::theme::MODES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(id, label))| {
+                        let is_active = active_mode == id;
+                        let icon = match id {
+                            "dark" => "icons/moon.svg",
+                            "light" => "icons/sun.svg",
+                            _ => "icons/sun-moon.svg",
+                        };
+                        h_flex()
+                            .id(("theme-mode", i))
+                            .h(px(26.))
+                            .px_2p5()
+                            .gap_1p5()
+                            .items_center()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_xs()
+                            .font_weight(if is_active {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .when(is_active, |el| el.bg(ui.card).text_color(ui.accent))
+                            .when(!is_active, |el| el.text_color(ui.muted))
+                            .hover(move |s| {
+                                if is_active {
+                                    s.bg(ui.card).text_color(ui.accent)
+                                } else {
+                                    s.bg(ui.nav_hover).text_color(ui.fg)
+                                }
+                            })
+                            .on_click(cx.listener(move |launcher, _, window, cx| {
+                                launcher.set_theme_mode(id, window, cx);
+                            }))
+                            .child(UiIcon::default().path(icon).size(px(12.)))
+                            .child(label)
+                    }),
+            );
+
+        let swatches = h_flex().gap_2().flex_wrap().items_center().children(
+            crate::theme::SWATCHES
+                .iter()
+                .enumerate()
+                .map(|(i, &(_name, hex, color))| {
+                    let is_active = active_custom_hex
+                        .as_deref()
+                        .is_some_and(|h| h.eq_ignore_ascii_case(hex))
+                        || (active_custom_hex.is_none() && ui.accent_u32 == color);
+                    div()
+                        .id(("accent-swatch", i))
+                        .size(px(24.))
+                        .rounded_full()
+                        .bg(rgb(color))
+                        .border_2()
+                        .border_color(if is_active {
+                            ui.fg
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .cursor_pointer()
+                        .hover(move |s| s.border_color(ui.fg))
+                        .on_click(cx.listener(move |launcher, _, window, cx| {
+                            launcher.select_accent_swatch(hex, window, cx);
+                        }))
+                }),
+        );
+
         let appearance_card = section_card(
-            "Appearance",
-            "Choose an accent palette or define custom hex colors",
+            "Appearance & Home",
+            "Override Light/Dark mode, pick an accent color swatch, or enter any hex color",
             ui,
             v_flex()
-                .gap_2p5()
+                .gap_3()
                 .child(
                     h_flex()
                         .gap_4()
@@ -2757,9 +3393,92 @@ impl Launcher {
                                 .w(px(140.))
                                 .flex_none()
                                 .text_sm()
-                                .child("Accent theme"),
+                                .child("Appearance mode"),
                         )
-                        .child(div().w(px(240.)).child(Select::new(&self.theme_select))),
+                        .child(mode_segment),
+                )
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(140.))
+                                .flex_none()
+                                .text_sm()
+                                .child("Accent preset"),
+                        )
+                        .child(div().w(px(220.)).child(Select::new(&self.theme_select))),
+                )
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(140.))
+                                .flex_none()
+                                .text_sm()
+                                .child("Quick swatches"),
+                        )
+                        .child(swatches),
+                )
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(140.))
+                                .flex_none()
+                                .text_sm()
+                                .child("Custom hex color"),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w(px(130.))
+                                        .child(Input::new(&self.theme_hex_input).small()),
+                                )
+                                .child(
+                                    Button::new("apply-hex")
+                                        .small()
+                                        .primary()
+                                        .label("Apply")
+                                        .on_click(cx.listener(|launcher, _, window, cx| {
+                                            launcher.apply_custom_accent_hex(window, cx);
+                                        })),
+                                )
+                                .when(active_custom_hex.is_some(), |row| {
+                                    row.child(
+                                        Button::new("reset-hex").small().label("Reset").on_click(
+                                            cx.listener(|launcher, _, window, cx| {
+                                                launcher.reset_custom_accent(window, cx);
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div().pt_1().border_t_1().border_color(ui.border).child(
+                        Switch::new("show-reachability")
+                            .label("Show live reachability dots on computer cards")
+                            .checked(self.ui_prefs.show_reachability)
+                            .on_change(cx.listener(|launcher, on: &bool, _, cx| {
+                                launcher.ui_prefs.show_reachability = *on;
+                                launcher.ui_prefs.save();
+                                if *on {
+                                    launcher.probe_reachability(cx);
+                                } else {
+                                    launcher.reachability.clear();
+                                }
+                                cx.notify();
+                            })),
+                    ),
                 )
                 .child(
                     div()
@@ -2773,13 +3492,70 @@ impl Launcher {
                         .text_xs()
                         .text_color(ui.muted)
                         .child(format!(
-                            "Custom overrides: {}",
+                            "Theme file: {}",
                             crate::theme::config_path().display()
                         )),
                 )
                 .into_any_element(),
         )
         .reveal_staggered(("set-card", (self.nav_seq << 8) | 0), 0, 8., 150, 26);
+
+        let library_card = section_card(
+            "Library Import & Backup",
+            "Bulk-import a folder of .rdp files or back up your saved computers (passwords are never exported)",
+            ui,
+            v_flex()
+                .gap_2p5()
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("import-rdp-folder")
+                                .small()
+                                .icon(UiIcon::default().path("icons/folder-input.svg"))
+                                .label("Import .rdp folder…")
+                                .on_click(cx.listener(|launcher, _, window, cx| {
+                                    launcher.import_rdp_folder(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("export-backup")
+                                .small()
+                                .icon(UiIcon::default().path("icons/upload.svg"))
+                                .label("Export backup…")
+                                .disabled(self.profiles.is_empty())
+                                .on_click(cx.listener(|launcher, _, _, cx| {
+                                    launcher.export_library_backup(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("import-backup")
+                                .small()
+                                .icon(UiIcon::default().path("icons/download.svg"))
+                                .label("Import backup…")
+                                .on_click(cx.listener(|launcher, _, window, cx| {
+                                    launcher.import_library_backup(window, cx);
+                                })),
+                        ),
+                )
+                .when_some(self.library_status.clone(), |col, status| {
+                    col.child(
+                        div()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(ui.accent_soft)
+                            .border_1()
+                            .border_color(ui.accent_border)
+                            .text_xs()
+                            .text_color(ui.fg)
+                            .child(status),
+                    )
+                })
+                .into_any_element(),
+        )
+        .reveal_staggered(("set-card", (self.nav_seq << 8) | 1), 1, 8., 150, 26);
 
         let logins_card = section_card(
             "Saved Logins",
@@ -2846,7 +3622,7 @@ impl Launcher {
                 }))
                 .into_any_element(),
         )
-        .reveal_staggered(("set-card", (self.nav_seq << 8) | 1), 1, 8., 150, 26);
+        .reveal_staggered(("set-card", (self.nav_seq << 8) | 2), 2, 8., 150, 26);
 
         let certs_card =
             section_card(
@@ -2914,7 +3690,7 @@ impl Launcher {
                     ))
                     .into_any_element(),
             )
-            .reveal_staggered(("set-card", (self.nav_seq << 8) | 2), 2, 8., 150, 26);
+            .reveal_staggered(("set-card", (self.nav_seq << 8) | 3), 3, 8., 150, 26);
 
         let approvals_card = section_card(
             "Approved .rdp Files",
@@ -2947,7 +3723,7 @@ impl Launcher {
                 })
                 .into_any_element(),
         )
-        .reveal_staggered(("set-card", (self.nav_seq << 8) | 3), 3, 8., 150, 26);
+        .reveal_staggered(("set-card", (self.nav_seq << 8) | 4), 4, 8., 150, 26);
 
         v_flex()
             .flex_1()
@@ -2956,6 +3732,7 @@ impl Launcher {
             .p_5()
             .gap_4()
             .child(header)
+            .children(problem)
             .child(
                 div().flex_1().min_h_0().child(
                     v_flex()
@@ -2964,6 +3741,7 @@ impl Launcher {
                         .pb_4()
                         .gap_3p5()
                         .child(appearance_card)
+                        .child(library_card)
                         .child(logins_card)
                         .child(certs_card)
                         .child(approvals_card)
@@ -3385,6 +4163,15 @@ fn section_card(
                 .child(div().text_xs().text_color(ui.muted).child(subtitle)),
         )
         .child(content)
+}
+
+fn reachability_dot(status: Reachability, ui: UiPalette) -> gpui::Div {
+    let color = match status {
+        Reachability::Online => rgb(0x34D399).into(),
+        Reachability::Offline => ui.muted.opacity(0.45),
+        Reachability::Checking => ui.muted.opacity(0.25),
+    };
+    div().size(px(7.)).flex_none().rounded_full().bg(color)
 }
 
 fn card_icon_btn(

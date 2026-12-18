@@ -6578,6 +6578,7 @@ dependencies = [
  "ironrdp-rdpei",
  "ironrdp-session",
  "ironrdp-tls",
+ "png",
  "raw-window-handle",
  "rdp-rust-core",
  "reqwest 0.13.5",
