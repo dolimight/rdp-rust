@@ -1,8 +1,9 @@
 mod background;
 mod feed;
 mod install;
+mod tray_menu;
 use anyhow::Result;
-pub use background::{ARG_OPEN_UPDATES, run as run_background};
+pub use background::{ARG_CONNECT_PROFILE, ARG_OPEN_UPDATES, run as run_background};
 pub use feed::VERSION;
 pub use install::run_helper;
 use serde::{Deserialize, Serialize};
@@ -65,11 +66,14 @@ impl Preferences {
 }
 
 pub fn register(session: bool) -> Result<Option<File>> {
-    if crate::win::IS_DEV || std::env::current_exe()? != install::installed() {
+    let is_installed = std::env::current_exe()? == install::installed();
+    if !session && is_installed {
+        background::ensure_running(Preferences::load());
+    }
+    if crate::win::IS_DEV || !is_installed {
         return Ok(None);
     }
     if !session {
-        background::ensure_running(Preferences::load());
         let leader = install::lock("launcher")?;
         if leader.try_lock().is_ok() {
             let guard = install::lock("instances")?;

@@ -16,7 +16,7 @@
    mise exec -- python scripts/notices.py --check
    ```
 6. **Never use em dashes (U+2014) anywhere** in UI copy, code comments, website text, or docs. Use colons, commas, periods, or plain hyphens (`-`) instead.
-7. **Always ship Nightly releases, never Stable:** push changes to `main` and trigger `gh workflow run release.yml --ref main -f channel=nightly`. Never push `vX.Y.Z` Stable tags or trigger `channel=stable` unless the user explicitly asks; the user promotes tested Nightlies to Stable manually.
+7. **Never merge or push directly to `main` without explicit approval:** always commit on a feature branch, open a pull request, and build/install locally in Dev mode (`mise run installer-dev`) for testing first. Only merge or trigger releases (`gh workflow run release.yml --ref main -f channel=nightly`, or `channel=stable` / `vX.Y.Z` tag) when the user explicitly approves.
 
 ## Essential Commands
 

@@ -20,21 +20,23 @@ use windows::Win32::UI::Shell::{
     NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, HICON, KillTimer, LoadIconW,
-    MF_DEFAULT, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
+    GetMessageW, HICON, KillTimer, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetTimer, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+    WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
+use super::tray_menu::{MenuAction, MenuRow, TrayMenu};
 use super::{Preferences, dir, feed, install};
+use crate::paint::Glyph;
+use crate::profiles::ProfileStore;
 use crate::win;
 
 pub const ARG_BACKGROUND: &str = "--background";
 pub const ARG_OPEN_UPDATES: &str = "--open-updates";
+pub const ARG_CONNECT_PROFILE: &str = "--connect-profile";
 
 /// Background update check interval (15 minutes; ETag 304 responses do not count against GitHub
 /// rate limits).
@@ -44,13 +46,10 @@ const CHECK_INTERVAL_MS: u32 = (CHECK_INTERVAL_SECS * 1000) as u32;
 
 const WM_TRAY: u32 = WM_APP + 10;
 const WM_CHECK_DONE: u32 = WM_APP + 11;
+const WM_MENU_ACTION: u32 = WM_APP + 12;
 const TIMER_CHECK: usize = 1;
 const TRAY_ID: u32 = 1;
-
-const MENU_OPEN: usize = 1001;
-const MENU_UPDATE: usize = 1002;
-const MENU_CHECK: usize = 1003;
-const MENU_QUIT: usize = 1004;
+const MAX_TRAY_COMPUTERS: usize = 8;
 
 /// Standard Windows `NIN_BALLOONUSERCLICK` notification code.
 const NIN_BALLOONUSERCLICK: u32 = 1029;
@@ -181,19 +180,18 @@ pub fn sync_autostart(enabled: bool) {
 
 /// Starts the background tray agent if enabled in preferences and not already running.
 pub fn ensure_running(prefs: Preferences) {
-    if win::IS_DEV {
-        return;
-    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     if exe != install::installed() {
         return;
     }
-    sync_autostart(prefs.background_updates);
-    if !prefs.background_updates {
-        stop_running();
-        return;
+    if !win::IS_DEV {
+        sync_autostart(prefs.background_updates);
+        if !prefs.background_updates {
+            stop_running();
+            return;
+        }
     }
     if is_running() {
         return;
@@ -243,6 +241,7 @@ struct AgentState {
     inbox: RefCell<Option<Receiver<CheckOutcome>>>,
     known: RefCell<KnownUpdate>,
     last_notified: RefCell<Option<String>>,
+    menu: Option<Box<TrayMenu>>,
     _lock: File,
 }
 
@@ -301,6 +300,9 @@ impl AgentState {
     }
 
     fn tooltip_text(&self) -> String {
+        if win::IS_DEV {
+            return format!("{}: Click for quick-launch computers", win::APP_NAME);
+        }
         match &*self.known.borrow() {
             KnownUpdate::Ready(v) => format!("{}: Update {v} ready to install", win::APP_NAME),
             KnownUpdate::Available(v) => format!("{}: Update {v} available", win::APP_NAME),
@@ -392,51 +394,141 @@ impl AgentState {
         let _ = cmd.spawn();
     }
 
-    fn show_context_menu(&self) {
-        // SAFETY: standard Win32 tray popup menu lifecycle on the window's thread.
+    fn connect_profile(&self, profile_id: &str) {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let mut cmd = Command::new(&exe);
+        cmd.arg(ARG_CONNECT_PROFILE).arg(profile_id);
+        if let Some(parent) = exe.parent() {
+            cmd.current_dir(parent);
+        }
+        let _ = cmd.spawn();
+    }
+
+    fn toggle_menu(&self) {
+        let Some(menu) = self.menu.as_deref() else {
+            self.open_launcher(false);
+            return;
+        };
+        if menu.is_visible() {
+            menu.hide();
+            return;
+        }
+        if menu.was_just_hidden(Duration::from_millis(250)) {
+            return;
+        }
+        let mut pt = POINT::default();
+        // SAFETY: queries current cursor coordinates.
         unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            let open_label = wide_null(&format!("Open {}", win::APP_NAME));
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING | MF_DEFAULT,
-                MENU_OPEN,
-                PCWSTR(open_label.as_ptr()),
-            );
-            let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
-
-            if let Some(version) = self.known.borrow().version() {
-                let verb = if self.known.borrow().is_ready() {
-                    "Install update"
-                } else {
-                    "Update available:"
-                };
-                let label = wide_null(&format!("{verb} v{version}…"));
-                let _ = AppendMenuW(menu, MF_STRING, MENU_UPDATE, PCWSTR(label.as_ptr()));
-            }
-
-            let check_label = wide_null("Check for updates now");
-            let _ = AppendMenuW(menu, MF_STRING, MENU_CHECK, PCWSTR(check_label.as_ptr()));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let quit_label = wide_null("Quit background monitor");
-            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, PCWSTR(quit_label.as_ptr()));
-
-            let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.window);
-            let _ = TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
-                pt.x,
-                pt.y,
-                Some(0),
-                self.window,
-                None,
-            );
-            let _ = PostMessageW(Some(self.window), WM_NULL, WPARAM(0), LPARAM(0));
-            let _ = DestroyMenu(menu);
+        }
+        let rows = self.build_menu_rows();
+        menu.show(pt, rows);
+    }
+
+    fn build_menu_rows(&self) -> Vec<MenuRow> {
+        let badge = if win::IS_DEV {
+            "Dev".to_owned()
+        } else {
+            format!(
+                "v{}",
+                feed::VERSION.split('-').next().unwrap_or(feed::VERSION)
+            )
+        };
+        let mut rows = vec![
+            MenuRow::Header {
+                title: win::APP_NAME.to_owned(),
+                badge,
+            },
+            MenuRow::Divider,
+        ];
+
+        let profiles = ProfileStore::open_default().list();
+        if !profiles.is_empty() {
+            rows.push(MenuRow::Section("COMPUTERS".into()));
+            for profile in profiles.into_iter().take(MAX_TRAY_COMPUTERS) {
+                let subtitle = if profile.group.trim().is_empty() {
+                    profile.address.clone()
+                } else {
+                    format!("{} - {}", profile.group, profile.address)
+                };
+                rows.push(MenuRow::Item {
+                    glyph: if profile.pinned {
+                        Glyph::Pin
+                    } else {
+                        Glyph::Computer
+                    },
+                    accent_glyph: profile.pinned,
+                    label: profile.name,
+                    subtitle: Some(subtitle),
+                    danger: false,
+                    action: MenuAction::ConnectProfile(profile.id),
+                });
+            }
+            rows.push(MenuRow::Divider);
+        }
+
+        rows.push(MenuRow::Item {
+            glyph: Glyph::OpenInNew,
+            accent_glyph: false,
+            label: format!("Open {}", win::APP_NAME),
+            subtitle: None,
+            danger: false,
+            action: MenuAction::OpenLauncher,
+        });
+
+        if let Some(version) = self.known.borrow().version() {
+            let verb = if self.known.borrow().is_ready() {
+                "Install update"
+            } else {
+                "Update available:"
+            };
+            rows.push(MenuRow::Item {
+                glyph: Glyph::Download,
+                accent_glyph: true,
+                label: format!("{verb} v{version}"),
+                subtitle: None,
+                danger: false,
+                action: MenuAction::OpenUpdates,
+            });
+        }
+
+        rows.push(MenuRow::Item {
+            glyph: Glyph::Refresh,
+            accent_glyph: false,
+            label: "Check for updates now".into(),
+            subtitle: None,
+            danger: false,
+            action: MenuAction::CheckUpdates,
+        });
+        rows.push(MenuRow::Divider);
+        rows.push(MenuRow::Item {
+            glyph: Glyph::Power,
+            accent_glyph: false,
+            label: "Quit background monitor".into(),
+            subtitle: None,
+            danger: true,
+            action: MenuAction::Quit,
+        });
+        rows
+    }
+
+    fn on_menu_action(&self) {
+        let Some(action) = self.menu.as_deref().and_then(TrayMenu::take_action) else {
+            return;
+        };
+        match action {
+            MenuAction::OpenLauncher => self.open_launcher(false),
+            MenuAction::OpenUpdates => self.open_launcher(true),
+            MenuAction::CheckUpdates => self.start_check(true),
+            MenuAction::ConnectProfile(id) => self.connect_profile(&id),
+            MenuAction::Quit => {
+                // SAFETY: closes our own window to exit the message loop cleanly.
+                unsafe {
+                    let _ = PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
         }
     }
 }
@@ -515,6 +607,7 @@ fn run_loop() -> anyhow::Result<()> {
     // SAFETY: registers the Explorer taskbar restart notification message.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
 
+    let menu = TrayMenu::new(window, WM_MENU_ACTION).ok();
     let state = Box::new(AgentState {
         window,
         icon,
@@ -524,6 +617,7 @@ fn run_loop() -> anyhow::Result<()> {
         inbox: RefCell::new(None),
         known: RefCell::new(KnownUpdate::None),
         last_notified: RefCell::new(None),
+        menu,
         _lock: lock,
     });
     win::attach(window, &*state);
@@ -575,34 +669,25 @@ extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             WM_TRAY => {
                 let event = (lparam.0 as u32) & 0xFFFF;
                 match event {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                    WM_LBUTTONUP | WM_RBUTTONUP => {
+                        state.toggle_menu();
+                    }
+                    WM_LBUTTONDBLCLK => {
+                        if let Some(menu) = state.menu.as_deref() {
+                            menu.hide();
+                        }
                         let open_updates = state.known.borrow().version().is_some();
                         state.open_launcher(open_updates);
                     }
                     NIN_BALLOONUSERCLICK => {
                         state.open_launcher(true);
                     }
-                    WM_RBUTTONUP => {
-                        state.show_context_menu();
-                    }
                     _ => {}
                 }
                 return LRESULT(0);
             }
-            WM_COMMAND => {
-                let id = wparam.0 & 0xFFFF;
-                match id {
-                    MENU_OPEN => state.open_launcher(false),
-                    MENU_UPDATE => state.open_launcher(true),
-                    MENU_CHECK => state.start_check(true),
-                    MENU_QUIT => {
-                        // SAFETY: closes our own window to exit the message loop cleanly.
-                        unsafe {
-                            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                        }
-                    }
-                    _ => {}
-                }
+            WM_MENU_ACTION => {
+                state.on_menu_action();
                 return LRESULT(0);
             }
             WM_CLOSE => {
@@ -620,13 +705,6 @@ extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
     }
     // SAFETY: default handling for all other messages.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-}
-
-fn wide_null(text: &str) -> Vec<u16> {
-    OsStr::new(text)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
 }
 
 fn write_wide_buf<const N: usize>(dst: &mut [u16; N], text: &str) {
