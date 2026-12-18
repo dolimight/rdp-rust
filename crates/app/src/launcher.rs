@@ -604,8 +604,6 @@ struct Launcher {
     profile_group: Entity<InputState>,
     quick_connect_open: bool,
     quick_connect_input: Entity<InputState>,
-    notice: Option<SharedString>,
-    notice_seq: u64,
     local_drives: Vec<DriveInfo>,
     saved_logins: Vec<SavedLogin>,
     trusted_hosts: Vec<(String, String)>,
@@ -813,8 +811,6 @@ impl Launcher {
             profile_group,
             quick_connect_open: false,
             quick_connect_input,
-            notice: None,
-            notice_seq: 0,
             local_drives: crate::drives::list_drives(),
             saved_logins: Vec::new(),
             trusted_hosts: Vec::new(),
@@ -892,25 +888,6 @@ impl Launcher {
         if !still_visible {
             self.selected_profile_id = visible.first().map(|p| p.id.clone());
         }
-    }
-
-    fn show_notice(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.notice_seq = self.notice_seq.wrapping_add(1);
-        let seq = self.notice_seq;
-        self.notice = Some(message.into());
-        cx.notify();
-        cx.spawn(async move |launcher, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(2600))
-                .await;
-            let _ = launcher.update(cx, |this, cx| {
-                if this.notice_seq == seq {
-                    this.notice = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     fn refresh_security_data(&mut self) {
@@ -1024,7 +1001,7 @@ impl Launcher {
                 self.saved = self.settings.file.to_bytes();
                 self.problem = None;
                 self.reload_profiles();
-                self.show_notice(format!("Saved {}", saved.name), cx);
+                cx.notify();
                 Some(saved)
             }
             Err(error) => {
@@ -1061,7 +1038,7 @@ impl Launcher {
                 self.selected_profile_id = Some(copy.id.clone());
                 self.problem = None;
                 self.reload_profiles();
-                self.show_notice(format!("Duplicated as {}", copy.name), cx);
+                cx.notify();
             }
             Err(error) => {
                 self.problem = Some(crate::dialog::explain(&error).into());
@@ -1071,12 +1048,6 @@ impl Launcher {
     }
 
     fn delete_profile(&mut self, id: &str, cx: &mut Context<Self>) {
-        let name = self
-            .profiles
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
         if let Err(error) = self.profile_store.delete(id) {
             self.problem = Some(crate::dialog::explain(&error).into());
             cx.notify();
@@ -1087,11 +1058,7 @@ impl Launcher {
                 self.bump_nav();
             }
             self.reload_profiles();
-            if !name.is_empty() {
-                self.show_notice(format!("Removed {name}"), cx);
-            } else {
-                cx.notify();
-            }
+            cx.notify();
         }
     }
 
@@ -1467,13 +1434,9 @@ impl Launcher {
         let bytes = self.settings.file.to_bytes();
         match std::fs::write(&path, &bytes) {
             Ok(()) => {
-                self.file = Some(path.clone());
+                self.file = Some(path);
                 self.saved = bytes;
                 self.problem = None;
-                if let Some(name) = path.file_name() {
-                    self.show_notice(format!("Exported {}", name.to_string_lossy()), cx);
-                    return;
-                }
             }
             Err(error) => {
                 self.problem = Some({
@@ -3482,7 +3445,6 @@ impl Render for Launcher {
         };
 
         v_flex()
-            .relative()
             .size_full()
             .track_focus(&self.home_focus)
             .on_key_down(cx.listener(Self::on_home_key_down))
@@ -3499,26 +3461,6 @@ impl Render for Launcher {
                     .child(self.render_sidebar(ui, cx))
                     .child(workspace),
             )
-            .when_some(self.notice.clone(), |root, notice| {
-                root.child(
-                    h_flex()
-                        .absolute()
-                        .bottom(px(16.))
-                        .right(px(18.))
-                        .px_3p5()
-                        .py_2()
-                        .gap_2()
-                        .items_center()
-                        .rounded_lg()
-                        .bg(ui.accent)
-                        .text_color(ui.on_accent)
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(UiIcon::default().path("icons/zap.svg").size(px(13.)))
-                        .child(notice)
-                        .reveal(("toast", self.notice_seq), 10., 160),
-                )
-            })
     }
 }
 
