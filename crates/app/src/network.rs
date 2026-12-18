@@ -122,7 +122,7 @@ pub struct Sample {
 impl Sample {
     pub fn latency(self) -> String {
         match self.micros {
-            0 => "—".into(),
+            0 => "-".into(),
             1..=999 => "<1".into(),
             us => ((us + 500) / 1000).to_string(),
         }
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(sample.latency(), "13");
         let idle = counters.sample(Duration::from_secs(1), true, None);
         assert_eq!(idle.down + idle.up, 0);
-        assert_eq!(idle.latency(), "—");
+        assert_eq!(idle.latency(), "-");
     }
     #[test]
     fn tcp_counters_are_deltas_per_connection() {

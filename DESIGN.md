@@ -116,9 +116,9 @@ components:
 
 **Creative North Star: "The Obsidian Console"**
 
-RDP Rust is a precision stealth instrument built for people who live in terminals, multi-monitor workspaces, and remote desktops. Its visual world starts from pure neutral black—not soft navy or trendy blue-slate—so the interface recedes behind the user's computers, session previews, and technical metadata. Every control earns its pixels through razor-sharp hairline borders, disciplined typographic hierarchy, and immediate keyboard-first responsiveness.
+RDP Rust is a precision stealth instrument built for people who live in terminals, multi-monitor workspaces, and remote desktops. Its visual world starts from pure neutral black (not soft navy or trendy blue-slate), so the interface recedes behind the user's computers, session previews, and technical metadata. Every control earns its pixels through razor-sharp hairline borders, disciplined typographic hierarchy, and immediate keyboard-first responsiveness.
 
-Color is treated strictly as a signal rather than wallpaper. On dark obsidian surfaces, the active accent—Signal Sky in Dev and customizable themes, or Forge Amber in Release and on the marketing site—appears only where the user acts, focuses, or needs to notice state. Motion is short, cubic ease-out, and always respects the operating system's animation preference so the app feels instantaneous rather than theatrical.
+Color is treated strictly as a signal rather than wallpaper. On dark obsidian surfaces, the active accent (Signal Sky in Dev and customizable themes, or Forge Amber in Release and on the marketing site) appears only where the user acts, focuses, or needs to notice state. Motion is short, cubic ease-out, and always respects the operating system's animation preference so the app feels instantaneous rather than theatrical.
 
 **Key Characteristics:**
 - Pure neutral obsidian dark surfaces with zero blue-slate wash on the desktop app.
@@ -149,7 +149,7 @@ A pure neutral obsidian base anchored by hairline borders and punctuated by a si
 - **Hairline Border** (`rgba(255, 255, 255, 0.12)` strong / `rgba(255, 255, 255, 0.08)` subtle): Structural 1px dividers separating the titlebar, sidebar, cards, and inputs.
 
 ### Named Rules
-**The Pure Obsidian Rule.** Desktop dark-mode surfaces stay strictly neutral charcoal-black (`#09090b` → `#111112` → `#18181a`). Never introduce blue-gray slate backgrounds (`#0e1117`, `#1e293b`) behind inputs or cards—they clash with GPUI's native black controls.
+**The Pure Obsidian Rule.** Desktop dark-mode surfaces stay strictly neutral charcoal-black (`#09090b` -> `#111112` -> `#18181a`). Never introduce blue-gray slate backgrounds (`#0e1117`, `#1e293b`) behind inputs or cards, as they clash with GPUI's native black controls.
 
 **The Accent-as-Signal Rule.** Reserve the active theme accent for at most ~10% of any viewport: primary CTAs, active navigation indicators, selected card outlines, focus rings, and progress fills. Never flood entire cards or sidebars with solid accent color.
 
@@ -161,7 +161,7 @@ A pure neutral obsidian base anchored by hairline borders and punctuated by a si
 **Body Font:** Geist Variable / Segoe UI (with system-ui sans-serif fallback)
 **Label/Mono Font:** JetBrains Mono Variable (site) / Cascadia Mono & Consolas (Windows desktop fallback)
 
-**Character:** Clean geometric sans-serif paired with crisp tabular monospace. Sans-serif carries navigation, section titles, and controls; monospace is reserved exclusively for technical identifiers—hostnames, `host:port` addresses, SHA-256 certificate fingerprints, file paths, and live latency/throughput telemetry.
+**Character:** Clean geometric sans-serif paired with crisp tabular monospace. Sans-serif carries navigation, section titles, and controls; monospace is reserved exclusively for technical identifiers: hostnames, `host:port` addresses, SHA-256 certificate fingerprints, file paths, and live latency/throughput telemetry.
 
 ### Hierarchy
 - **Display** (600, `48px` / `3rem`, `1.08` line-height, `-0.03em` tracking): Marketing site hero headline only.
@@ -174,16 +174,18 @@ A pure neutral obsidian base anchored by hairline borders and punctuated by a si
 ### Named Rules
 **The Monospace Identifier Rule.** Every machine address, port, certificate fingerprint, and filesystem path renders in the monospace stack so visually ambiguous characters (`0`/`O`, `1`/`l`, `:`) remain effortless to verify at a glance.
 
+**The No Em Dash Rule.** Never use em dashes (U+2014) in UI copy, tooltips, website copy, or documentation. Use colons, commas, periods, or plain hyphens (`-`) instead.
+
 ## Layout
 
-- **Desktop App Shell (`900×620px` default, `700×480px` minimum):** Three-region fixed structure—`36px` custom native-drag titlebar on top, persistent `204px` left navigation sidebar, and a fluid right workspace pane (`20px` outer padding, `14px–16px` vertical rhythm).
+- **Desktop App Shell (`900×620px` default, `700×480px` minimum):** Three-region fixed structure: `36px` custom native-drag titlebar on top, persistent `204px` left navigation sidebar, and a fluid right workspace pane (`20px` outer padding, `14px–16px` vertical rhythm).
 - **Saved Computers Grid:** Responsive wrapping card grid (`208px` card width, `12px` gap) that fits 3 columns cleanly at default width and expands smoothly when resized or maximized. List view switches to full-width horizontal rows (`8px` gap) with aligned columns for icon/thumbnail, name + address, username (`110px`), last used (`62px`), and compact action buttons.
 - **Section-Card Stacking:** Editor, Settings & Security, and Updates stack full-width elevated section cards (`16px` internal padding, `14px` vertical gap) inside a dedicated scroll container beneath a pinned workspace header.
 - **Marketing Site (`site/`):** Centered max-width container (`1120px–1200px`) over a subtle `40px × 40px` hairline grid texture (`rgba(226, 232, 240, 0.032)`), collapsing cleanly from multi-column desktop showcases to single-column mobile stacks at `640px` and `768px`.
 
 ## Elevation & Depth
 
-RDP Rust is **hairline-flat with tight tonal steps**. At rest, surfaces establish hierarchy through 1px borders (`rgba(255, 255, 255, 0.08)`–`0.12`) and subtle luminance steps (`#09090b` canvas → `#111112` card → `#18181a` hover) rather than heavy drop shadows. Shadows appear only on true floating system overlays—the full-screen Direct2D connection toolbar, hover tooltips, and floating status toasts—where elevation separates transient chrome from a live remote desktop canvas.
+RDP Rust is **hairline-flat with tight tonal steps**. At rest, surfaces establish hierarchy through 1px borders (`rgba(255, 255, 255, 0.08)`–`0.12`) and subtle luminance steps (`#09090b` canvas → `#111112` card → `#18181a` hover) rather than heavy drop shadows. Shadows appear only on true floating system overlays (the full-screen Direct2D connection toolbar, hover tooltips, and floating status toasts) where elevation separates transient chrome from a live remote desktop canvas.
 
 ### Named Rules
 **The Hairline-Over-Shadow Rule.** Inside the launcher window, convey separation with 1px borders and tight neutral luminance steps (`#09090b` → `#111112` → `#18181a`). Reserve drop shadows exclusively for floating overlays over active remote desktop sessions or transient toasts.
@@ -197,7 +199,7 @@ RDP Rust is **hairline-flat with tight tonal steps**. At rest, surfaces establis
 
 ## Components
 
-Tactile, restrained, and immediately legible—every interactive control reveals its state cleanly on hover and focus without bouncing or visual clutter.
+Tactile, restrained, and immediately legible: every interactive control reveals its state cleanly on hover and focus without bouncing or visual clutter.
 
 ### Buttons
 - **Shape:** Crisp small curve (`6px` radius), `32px` standard height (`24px` for compact card/row actions).
@@ -245,6 +247,7 @@ Tactile, restrained, and immediately legible—every interactive control reveals
 ### Don't:
 - **Don't** tint the desktop dark theme with blue-slate backgrounds (`#0e1117`, `#181d27`) or drop heavy shadows onto flat launcher cards.
 - **Don't** hardcode orange (`#ea7837`) or blue (`#38bdf8`) hex values inside GPUI views or Direct2D paint routines outside `theme.rs`.
-- **Don't** leave the launcher window open after the user connects to a computer—close it immediately once the session process spawns.
+- **Don't** leave the launcher window open after the user connects to a computer; close it immediately once the session process spawns.
+- **Don't** use em dashes (U+2014) in UI strings, website copy, or docs; use colons, commas, periods, or plain hyphens (`-`).
 - **Don't** show raw Windows error codes or stack traces in dialogs; keep copy concise and action-oriented.
 - **Don't** animate session framebuffers or block the RDP transport thread with UI transitions.

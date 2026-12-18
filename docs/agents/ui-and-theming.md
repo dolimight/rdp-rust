@@ -12,12 +12,12 @@
 
 ## Pure-Black Theme & Surface Tokens
 
-- **Keep dark mode pure neutral black — no blue-slate cast.** `UiPalette::current(cx)` derives `canvas`, `sidebar`, `inset`, `border`, `fg`, and `muted` directly from `cx.theme()` (pure black `#09090B` / neutral zinc) with subtle neutral elevation for cards (`#111112`, hover `#18181A`) so GPUI `Input` / `Select` controls blend seamlessly.
+- **Keep dark mode pure neutral black (no blue-slate cast).** `UiPalette::current(cx)` derives `canvas`, `sidebar`, `inset`, `border`, `fg`, and `muted` directly from `cx.theme()` (pure black `#09090B` / neutral zinc) with subtle neutral elevation for cards (`#111112`, hover `#18181A`) so GPUI `Input` / `Select` controls blend seamlessly.
 - **Accent theme system (`crates/app/src/theme.rs`):**
   - Presets: `auto` (Blue in Dev, Rust Orange in Release), `blue`, `orange`, `emerald`, `violet`, `neutral`.
   - Persisted in `%APPDATA%\rdp-rust[-dev]\theme.json`, supporting optional custom `#RRGGBB` overrides (`accent`, `accent_hover`, `accent_active`, `on_accent`, `logo_outer_*`, `logo_inner_*`).
   - `theme::apply(Some(window), cx)` synchronizes GPUI's `primary`, `ring`, `progress_bar`, `tab_active`, and `title::bar` SVG logo.
-  - Direct2D session chrome (`paint.rs`, `panel.rs`, `bar.rs`) also reads `crate::theme::current(dark)` — never hardcode orange or blue accent hexes in D2D code.
+  - Direct2D session chrome (`paint.rs`, `panel.rs`, `bar.rs`) also reads `crate::theme::current(dark)`. Never hardcode orange or blue accent hexes in D2D code.
 
 ## GPUI 0.3 & `gpui-component` 1.0 Gotchas
 
@@ -40,6 +40,6 @@
 
 ## Tests to Keep Passing
 
-- `launcher::tests::every_key_has_one_control` — each `.rdp` key appears on at most one `Control` in `PAGES`.
-- `launcher::tests::defaults_are_among_the_choices` — every `Control::Choice` default exists in its options slice.
+- `launcher::tests::every_key_has_one_control`: each `.rdp` key appears on at most one `Control` in `PAGES`.
+- `launcher::tests::defaults_are_among_the_choices`: every `Control::Choice` default exists in its options slice.
 - `theme::tests::*`, `motion::tests::*`, `bar::tests::*`.

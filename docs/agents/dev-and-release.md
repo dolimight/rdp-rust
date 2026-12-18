@@ -12,7 +12,7 @@ Dev builds are completely isolated from production installs so you can install a
   mise run installer-dev
   Start-Process "target\installer\rdp-rust-<version>-dev-setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/CLOSEAPPLICATIONS" -Wait
   ```
-  - Exit code `5` means `rdp-rust-dev.exe` is still running without `/CLOSEAPPLICATIONS` — check `Get-Process rdp-rust-dev` first so you do not abruptly terminate a user's active remote desktop session without consent.
+  - Exit code `5` means `rdp-rust-dev.exe` is still running without `/CLOSEAPPLICATIONS`. Check `Get-Process rdp-rust-dev` first so you do not abruptly terminate a user's active remote desktop session without consent.
 
 ## Rebuilding Icons (`assets/icon.py`)
 

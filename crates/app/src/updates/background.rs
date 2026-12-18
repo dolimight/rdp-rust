@@ -301,9 +301,9 @@ impl AgentState {
 
     fn tooltip_text(&self) -> String {
         match &*self.known.borrow() {
-            KnownUpdate::Ready(v) => format!("{} — Update {v} ready to install", win::APP_NAME),
-            KnownUpdate::Available(v) => format!("{} — Update {v} available", win::APP_NAME),
-            KnownUpdate::None => format!("{} — Checking for updates hourly", win::APP_NAME),
+            KnownUpdate::Ready(v) => format!("{}: Update {v} ready to install", win::APP_NAME),
+            KnownUpdate::Available(v) => format!("{}: Update {v} available", win::APP_NAME),
+            KnownUpdate::None => format!("{}: Checking for updates hourly", win::APP_NAME),
         }
     }
 

@@ -17,9 +17,9 @@
 
 RDP Rust runs on Windows x64. Connect directly to a remote computer or use an RD Gateway. Each connection opens in its own process, so you can work with several desktops at once.
 
-**From an installer** — Run the Windows setup executable, then open **RDP Rust** from Start. Setup installs for your Windows account and adds RDP Rust to **Open with** for `.rdp` files.
+**From an installer:** Run the Windows setup executable, then open **RDP Rust** from Start. Setup installs for your Windows account and adds RDP Rust to **Open with** for `.rdp` files.
 
-**From source** — Follow the [Windows build instructions](CONTRIBUTING.md#windows-setup) to run the client or create the installer. Windows installers are available from [GitHub Releases](https://github.com/dolimight/rdp-rust/releases).
+**From source:** Follow the [Windows build instructions](CONTRIBUTING.md#windows-setup) to run the client or create the installer. Windows installers are available from [GitHub Releases](https://github.com/dolimight/rdp-rust/releases).
 
 1. Enter a computer name or `host:port`, or choose **Open** to edit an existing `.rdp` file
 2. If your organization uses a gateway, enter its address on the **Gateway** tab

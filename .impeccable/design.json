@@ -138,7 +138,7 @@
   ],
   "narrative": {
     "northStar": "The Obsidian Console",
-    "overview": "RDP Rust is a precision stealth instrument built for people who live in terminals, multi-monitor workspaces, and remote desktops. Its visual world starts from pure neutral black—not soft navy or trendy blue-slate—so the interface recedes behind the user's computers, session previews, and technical metadata. Every control earns its pixels through razor-sharp hairline borders, disciplined typographic hierarchy, and immediate keyboard-first responsiveness.\n\nColor is treated strictly as a signal rather than wallpaper. On dark obsidian surfaces, the active accent—Signal Sky in Dev and customizable themes, or Forge Amber in Release and on the marketing site—appears only where the user acts, focuses, or needs to notice state. Motion is short, cubic ease-out, and always respects the operating system's animation preference so the app feels instantaneous rather than theatrical.",
+    "overview": "RDP Rust is a precision stealth instrument built for people who live in terminals, multi-monitor workspaces, and remote desktops. Its visual world starts from pure neutral black (not soft navy or trendy blue-slate), so the interface recedes behind the user's computers, session previews, and technical metadata. Every control earns its pixels through razor-sharp hairline borders, disciplined typographic hierarchy, and immediate keyboard-first responsiveness.\n\nColor is treated strictly as a signal rather than wallpaper. On dark obsidian surfaces, the active accent (Signal Sky in Dev and customizable themes, or Forge Amber in Release and on the marketing site) appears only where the user acts, focuses, or needs to notice state. Motion is short, cubic ease-out, and always respects the operating system's animation preference so the app feels instantaneous rather than theatrical.",
     "keyCharacteristics": [
       "Pure neutral obsidian dark surfaces with zero blue-slate wash on the desktop app.",
       "Hairline-flat geometry with tight tonal elevation steps rather than heavy drop shadows.",
@@ -149,7 +149,7 @@
     "rules": [
       {
         "name": "The Pure Obsidian Rule",
-        "body": "Desktop dark-mode surfaces stay strictly neutral charcoal-black (`#09090b` → `#111112` → `#18181a`). Never introduce blue-gray slate backgrounds (`#0e1117`, `#1e293b`) behind inputs or cards—they clash with GPUI's native black controls.",
+        "body": "Desktop dark-mode surfaces stay strictly neutral charcoal-black (`#09090b` -> `#111112` -> `#18181a`). Never introduce blue-gray slate backgrounds (`#0e1117`, `#1e293b`) behind inputs or cards, as they clash with GPUI's native black controls.",
         "section": "colors"
       },
       {
@@ -168,6 +168,11 @@
         "section": "typography"
       },
       {
+        "name": "The No Em Dash Rule",
+        "body": "Never use em dashes (U+2014) in UI copy, tooltips, website copy, or documentation. Use colons, commas, periods, or plain hyphens (`-`) instead.",
+        "section": "typography"
+      },
+      {
         "name": "The Hairline-Over-Shadow Rule",
         "body": "Inside the launcher window, convey separation with 1px borders and tight neutral luminance steps (`#09090b` → `#111112` → `#18181a`). Reserve drop shadows exclusively for floating overlays over active remote desktop sessions or transient toasts.",
         "section": "elevation"
@@ -183,7 +188,8 @@
     "donts": [
       "Don't tint the desktop dark theme with blue-slate backgrounds (`#0e1117`, `#181d27`) or drop heavy shadows onto flat launcher cards.",
       "Don't hardcode orange (`#ea7837`) or blue (`#38bdf8`) hex values inside GPUI views or Direct2D paint routines outside `theme.rs`.",
-      "Don't leave the launcher window open after the user connects to a computer—close it immediately once the session process spawns.",
+      "Don't leave the launcher window open after the user connects to a computer; close it immediately once the session process spawns.",
+      "Don't use em dashes (U+2014) in UI strings, website copy, or docs; use colons, commas, periods, or plain hyphens (`-`).",
       "Don't show raw Windows error codes or stack traces in dialogs; keep copy concise and action-oriented.",
       "Don't animate session framebuffers or block the RDP transport thread with UI transitions."
     ]

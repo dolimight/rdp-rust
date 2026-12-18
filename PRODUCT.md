@@ -37,6 +37,7 @@ A transparent, standalone, open-source Rust alternative to Windows Remote Deskto
 - **Name:** `RDP Rust` (production) and `RDP Rust Dev` (side-by-side local development channel).
 - **Affiliation notice:** Independent open-source software (Apache 2.0), unaffiliated with Microsoft, the Rust Foundation, or the Rust Project.
 - **Binding visual constraints volunteered by the user:** Pure-black neutral dark theme (`#09090B` / `#000000` family, no blue-slate cast) across the desktop app; sky-blue accent in the Dev channel and customizable accent theme support (`theme.json` + presets); distinct blue dev icon alongside the release icon.
+- **Copy constraint:** Never use em dashes (U+2014) anywhere in app UI, website copy, or project documentation. Use colons, commas, periods, or plain hyphens (`-`) instead.
 
 ## Evidence on Hand
 

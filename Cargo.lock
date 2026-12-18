@@ -6557,7 +6557,7 @@ dependencies = [
 
 [[package]]
 name = "rdp-rust"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "gpui",
@@ -6598,7 +6598,7 @@ dependencies = [
 
 [[package]]
 name = "rdp-rust-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "sha2 0.10.9",
 ]

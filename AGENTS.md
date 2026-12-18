@@ -15,6 +15,7 @@
    mise exec -- python scripts/notices.py
    mise exec -- python scripts/notices.py --check
    ```
+6. **Never use em dashes (U+2014) anywhere** in UI copy, code comments, website text, or docs. Use colons, commas, periods, or plain hyphens (`-`) instead.
 
 ## Essential Commands
 
@@ -42,7 +43,7 @@ mise run installer
 Set-Location site; pnpm build
 ```
 
-## Progressive Disclosure — Read Only What Matches Your Task
+## Progressive Disclosure: Read Only What Matches Your Task
 
 | Topic | Read |
 | --- | --- |

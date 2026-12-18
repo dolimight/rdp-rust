@@ -459,7 +459,7 @@ const logoIdPrefix = `err-${code}`
 
       copyBtn.addEventListener("click", async () => {
         const code = card.getAttribute("data-error-code") || "ERROR";
-        const lines = ["RDP Rust — HTTP " + code];
+        const lines = ["RDP Rust - HTTP " + code];
         card.querySelectorAll("[data-diagnostic-row]").forEach((row) => {
           const key = row.querySelector("dt")?.textContent?.trim();
           const val = row.querySelector("dd")?.textContent?.trim();

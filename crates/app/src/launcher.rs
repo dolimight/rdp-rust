@@ -1997,7 +1997,7 @@ impl Launcher {
                         div()
                             .text_sm()
                             .text_color(ui.muted)
-                            .child("Save your work PCs, home lab, or servers here — then double-click any card to connect."),
+                            .child("Save your work PCs, home lab, or servers here, then double-click any card to connect."),
                     ),
             )
             .child(
@@ -2489,7 +2489,7 @@ impl Launcher {
         let (title_text, subtitle_text) = if let Some(ref file) = file {
             (
                 file.clone(),
-                "Connection file — save to your library or connect directly".to_owned(),
+                "Connection file: save to your library or connect directly".to_owned(),
             )
         } else if self.editing_profile_id.is_some() {
             let name = self.profile_name.read(cx).value().to_string();
