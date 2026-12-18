@@ -180,19 +180,18 @@ pub fn sync_autostart(enabled: bool) {
 
 /// Starts the background tray agent if enabled in preferences and not already running.
 pub fn ensure_running(prefs: Preferences) {
-    if win::IS_DEV {
-        return;
-    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     if exe != install::installed() {
         return;
     }
-    sync_autostart(prefs.background_updates);
-    if !prefs.background_updates {
-        stop_running();
-        return;
+    if !win::IS_DEV {
+        sync_autostart(prefs.background_updates);
+        if !prefs.background_updates {
+            stop_running();
+            return;
+        }
     }
     if is_running() {
         return;
@@ -301,6 +300,9 @@ impl AgentState {
     }
 
     fn tooltip_text(&self) -> String {
+        if win::IS_DEV {
+            return format!("{}: Click for quick-launch computers", win::APP_NAME);
+        }
         match &*self.known.borrow() {
             KnownUpdate::Ready(v) => format!("{}: Update {v} ready to install", win::APP_NAME),
             KnownUpdate::Available(v) => format!("{}: Update {v} available", win::APP_NAME),
@@ -411,6 +413,9 @@ impl AgentState {
         };
         if menu.is_visible() {
             menu.hide();
+            return;
+        }
+        if menu.was_just_hidden(Duration::from_millis(250)) {
             return;
         }
         let mut pt = POINT::default();

@@ -2,6 +2,7 @@
 //! and offering 2-click quick launch for pinned and recent saved computers.
 
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -91,6 +92,7 @@ pub struct TrayMenu {
     hit_areas: RefCell<Vec<(usize, Area)>>,
     hovered: Cell<Option<usize>>,
     visible: Cell<bool>,
+    last_hidden: Cell<Option<Instant>>,
     tracking: Cell<bool>,
     pending_action: RefCell<Option<MenuAction>>,
 }
@@ -124,6 +126,7 @@ impl TrayMenu {
             hit_areas: RefCell::new(Vec::new()),
             hovered: Cell::new(None),
             visible: Cell::new(false),
+            last_hidden: Cell::new(None),
             tracking: Cell::new(false),
             pending_action: RefCell::new(None),
         });
@@ -139,10 +142,17 @@ impl TrayMenu {
         self.visible.get()
     }
 
+    pub fn was_just_hidden(&self, within: Duration) -> bool {
+        self.last_hidden
+            .get()
+            .is_some_and(|at| at.elapsed() < within)
+    }
+
     pub fn hide(&self) {
         self.hovered.set(None);
         self.tracking.set(false);
         if self.visible.replace(false) {
+            self.last_hidden.set(Some(Instant::now()));
             // SAFETY: window lives as long as `self`.
             let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
         }
